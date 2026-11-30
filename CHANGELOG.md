@@ -3,6 +3,12 @@
 The list of commits in this changelog is automatically generated in the release process.
 The commits follow the Conventional Commit specification.
 
+## [0.6.1] - 2026-11-30
+
+### 🚀 Features
+
+- Upgrade packages to go 1.27.4 (#190)
+
 ## [0.6.0] - 2026-11-30
 
 ### 🚀 Features
