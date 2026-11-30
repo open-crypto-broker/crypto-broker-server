@@ -3,6 +3,56 @@
 The list of commits in this changelog is automatically generated in the release process.
 The commits follow the Conventional Commit specification.
 
+## [0.6.0] - 2026-11-30
+
+### 🚀 Features
+
+- PKCS8 + PEM rejection
+- [**breaking**] Raw key bytes v2
+- Kms health check and apply sign certificate to SignKeySource (#183)
+- Accept raw key bytes
+- Updated golangci lint config
+- Updated threshold for verify mldsa benchmark
+- Removed old protobuf package
+- Updated minimal go version & updated formatting
+- Added verifyData benchmark
+- Quantum safe data signing
+- Enable KMS for SignCertificate (#171)
+- Add buf CLI tool for compilation, linting, code generation (#172)
+- Updated key source
+- Updated limits
+- Enable global settings in profile (#169)
+- Implement KMS for Encrypt/Decrypt API (#161)
+- Fixed issues from gh review
+- Implemented sign and verify data APIs
+- Updated ref to proto
+- Add OTEL_PREFIX to metrics and traces (#165)
+- Added logs when telemetry fails
+- Implemented descriptor
+- Updated go version in go mod and all dependencies
+
+### 🐛 Bug Fixes
+
+- Handle AES-GCM nonces in strict FIPS mode (#186)
+- Adjust Taskfile (#180)
+- Updated threshold for MLDSA
+- Updated test case
+- Updated reference
+- Updated reference
+- Removed unit test and fixed panic
+- Exclude dev endpoints from production binary (#168)
+- Fixed golangci-lint issues
+- Updated code
+- Preserve gRPC transport trace context (#159)
+
+### 🚜 Refactor
+
+- Refactored code according to new proto mess
+
+### ⚙️ Miscellaneous Tasks
+
+- *(submodule)* Bump protobuf from `8687c38` to `20f6677` (#176)
+
 ## [0.5.0] - 2026-08-26
 
 ### 🚀 Features
