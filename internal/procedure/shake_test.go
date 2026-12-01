@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	protobuf "github.com/open-crypto-broker/crypto-broker-server/internal/gen/cryptobroker/v1"
-	"github.com/open-crypto-broker/crypto-broker-server/internal/profile"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -16,10 +15,7 @@ import (
 // Known answers use Python hashlib independently of the Go hashing implementation:
 // hashlib.shake_128(b"Welcome CryptoBroker").hexdigest(32), and likewise for SHAKE256 and other sizes.
 func TestHashDataSHAKE(t *testing.T) {
-	if err := profile.LoadProfiles("SHAKE.yaml"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { loadDefaultProfiles(t) })
+	loadDefaultProfiles(t)
 	library := newTestLibraryNative()
 	p := NewHashData(library)
 	tests := []struct {

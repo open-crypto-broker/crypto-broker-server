@@ -183,14 +183,6 @@ func TestCryptoBrokerServer_HashData_E2E(t *testing.T) {
 	})
 
 	t.Run("SHAKE output size", func(t *testing.T) {
-		if err := profile.LoadProfiles("SHAKE.yaml"); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := profile.LoadProfiles("Profiles.yaml"); err != nil {
-				t.Fatal(err)
-			}
-		})
 		tests := []struct {
 			name, profile string
 			wantAlgorithm string
