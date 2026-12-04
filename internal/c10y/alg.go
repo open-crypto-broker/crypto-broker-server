@@ -61,7 +61,7 @@ var HashDataAlgorithmsSupported = []Algorithm{
 
 // SignCertificateSigningAlgorithmsSupported list of supported signing algorithms in SignCertificate API
 var SignCertificateSigningAlgorithmsSupported = []Algorithm{
-	RSA, ECDSA,
+	RSA, ECDSA, MLDSA44, MLDSA65, MLDSA87,
 }
 
 // SignCertificateHashingAlgorithmsSupported list of supported hashing algorithms in SignCertificate API

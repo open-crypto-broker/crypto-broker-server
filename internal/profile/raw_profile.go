@@ -68,6 +68,7 @@ type rawProfileAPIEncryptData struct {
 }
 
 type rawProfileAPISignCertificate struct {
+	SigningMode      string                                       `yaml:"SigningMode"`
 	SignAlg          string                                       `yaml:"SignAlg"`
 	HashAlg          string                                       `yaml:"HashAlg"`
 	SKIHashAlg       string                                       `yaml:"SKIHashAlg"`
@@ -199,7 +200,13 @@ func (p rawProfile) mapToProfile() (Profile, error) {
 			pathLenConstraint = *p.API.SignCertificate.BasicConstraints.PathLenConstraint
 		}
 
+		signingMode := SigningMode(strings.ToLower(p.API.SignCertificate.SigningMode))
+		if signingMode == "" {
+			signingMode = SigningModeLegacy
+		}
+
 		api.SignCertificate = ProfileAPISignCertificate{
+			SigningMode:        signingMode,
 			SignAlg:            signAlg,
 			HashAlg:            hashAlg,
 			SKIHashAlg:         skiHashAlg,
@@ -351,6 +358,19 @@ func (certGeneration rawProfileAPISignCertificate) validate() error {
 
 	// Check correctness of algorithms
 	signAlg, hashAlg := c10y.NewAlgorithm(certGeneration.SignAlg), c10y.NewAlgorithm(certGeneration.HashAlg)
+	postQuantum := slices.Contains(c10y.SignDataPostQuantumAlgorithmsSupported, signAlg)
+	switch SigningMode(strings.ToLower(certGeneration.SigningMode)) {
+	case "", SigningModeLegacy:
+		if postQuantum {
+			err = errors.Join(err, errors.New("ML-DSA certificate signing requires SigningMode: post-quantum"))
+		}
+	case SigningModePostQuantum:
+		if !postQuantum {
+			err = errors.Join(err, errors.New("post-quantum certificate signing requires an ML-DSA algorithm"))
+		}
+	default:
+		err = errors.Join(err, fmt.Errorf("unsupported certificate signing mode %q", certGeneration.SigningMode))
+	}
 	if _, errSignAlg := c10y.ComposeSignatureAlgorithm(signAlg, hashAlg); errSignAlg != nil {
 		err = errors.Join(err, errSignAlg)
 	}
@@ -408,6 +428,9 @@ func (keyConstraints rawProfileAPISignCertificateKeyConstraints) validate() erro
 		if limits.MaxKeySize < 0 {
 			err = errors.Join(err, errors.New("maxKeySize in Subject is negative"))
 		}
+		if limits.MaxKeySize != 0 && limits.MinKeySize > limits.MaxKeySize {
+			err = errors.Join(err, errors.New("minKeySize in Subject exceeds maxKeySize"))
+		}
 	}
 
 	for _, limits := range keyConstraints.Issuer {
@@ -416,6 +439,9 @@ func (keyConstraints rawProfileAPISignCertificateKeyConstraints) validate() erro
 		}
 		if limits.MaxKeySize < 0 {
 			err = errors.Join(err, errors.New("maxKeySize in Issuer is negative"))
+		}
+		if limits.MaxKeySize != 0 && limits.MinKeySize > limits.MaxKeySize {
+			err = errors.Join(err, errors.New("minKeySize in Issuer exceeds maxKeySize"))
 		}
 	}
 

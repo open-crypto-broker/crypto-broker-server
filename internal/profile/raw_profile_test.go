@@ -9,6 +9,79 @@ import (
 	"github.com/open-crypto-broker/crypto-broker-server/internal/c10y"
 )
 
+func TestMLDSACertificateProfiles(t *testing.T) {
+	for _, algorithm := range []c10y.Algorithm{c10y.MLDSA44, c10y.MLDSA65, c10y.MLDSA87} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			certificate := rawProfileAPISignCertificate{
+				SigningMode: "POST-QUANTUM", SignAlg: strings.ToUpper(string(algorithm)), SKIHashAlg: "sha-256",
+				Validity: rawProfileAPISignCertificateValidity{NotBeforeOffset: "-1h", NotAfterOffset: "24h"},
+				KeyConstraints: rawProfileAPISignCertificateKeyConstraints{
+					Subject: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{string(algorithm): {}},
+					Issuer:  map[string]rawProfileAPISignCertificateKeyConstraintsLimits{string(algorithm): {}},
+				},
+			}
+
+			mapped, err := (rawProfile{Name: "MLDSA", API: rawProfileAPI{SignCertificate: certificate}}).mapToProfile()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if mapped.API.SignCertificate.SigningMode != SigningModePostQuantum || mapped.API.SignCertificate.SignAlg != algorithm {
+				t.Fatalf("unexpected mapped certificate profile: %+v", mapped.API.SignCertificate)
+			}
+
+			for _, mode := range []string{"", "legacy", "hybrid", "unknown"} {
+				invalid := certificate
+				invalid.SigningMode = mode
+				if err = invalid.validate(); err == nil {
+					t.Fatalf("expected signing mode %q to be rejected", mode)
+				}
+			}
+			for _, hash := range []string{"sha-256", "sha-384", "sha-512"} {
+				invalid := certificate
+				invalid.HashAlg = hash
+				if err = invalid.validate(); err == nil {
+					t.Fatalf("expected HashAlg %q to be rejected", hash)
+				}
+			}
+
+			certificate.SignAlg = "rsa"
+			certificate.HashAlg = "sha-256"
+			if err = certificate.validate(); err == nil {
+				t.Fatal("expected traditional signing algorithm in post-quantum mode to be rejected")
+			}
+
+			certificate.SigningMode = ""
+			mapped, err = (rawProfile{Name: "Legacy", API: rawProfileAPI{SignCertificate: certificate}}).mapToProfile()
+			if err != nil || mapped.API.SignCertificate.SigningMode != SigningModeLegacy {
+				t.Fatalf("legacy profile compatibility: profile=%+v, err=%v", mapped, err)
+			}
+		})
+	}
+}
+
+func TestMLDSACertificateKeyBounds(t *testing.T) {
+	for _, limits := range []struct {
+		bounds  rawProfileAPISignCertificateKeyConstraintsLimits
+		wantErr bool
+	}{
+		{rawProfileAPISignCertificateKeyConstraintsLimits{}, false},
+		{rawProfileAPISignCertificateKeyConstraintsLimits{MinKeySize: 15616}, false},
+		{rawProfileAPISignCertificateKeyConstraintsLimits{MaxKeySize: 15616}, false},
+		{rawProfileAPISignCertificateKeyConstraintsLimits{MinKeySize: 15616, MaxKeySize: 15616}, false},
+		{rawProfileAPISignCertificateKeyConstraintsLimits{MinKeySize: 15617, MaxKeySize: 15616}, true},
+	} {
+		for _, constraints := range []rawProfileAPISignCertificateKeyConstraints{
+			{Subject: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{"ml-dsa-65": limits.bounds}},
+			{Issuer: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{"ml-dsa-65": limits.bounds}},
+		} {
+			if err := constraints.validate(); (err != nil) != limits.wantErr {
+				t.Fatalf("validate(%+v) error = %v, wantErr %v", constraints, err, limits.wantErr)
+			}
+		}
+	}
+}
+
 func TestRawProfileSettings_validate(t *testing.T) {
 	tests := []struct {
 		name    string
