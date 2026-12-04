@@ -74,6 +74,7 @@ type ProfileAPIEncryptData struct {
 }
 
 type ProfileAPISignCertificate struct {
+	SigningMode        SigningMode
 	SignAlg            c10y.Algorithm
 	HashAlg            c10y.Algorithm
 	SKIHashAlg         c10y.Algorithm

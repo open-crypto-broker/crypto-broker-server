@@ -84,6 +84,7 @@ func TestRetrieve(t *testing.T) {
 						KeySize:    256,
 					},
 					SignCertificate: ProfileAPISignCertificate{
+						SigningMode:        SigningModeLegacy,
 						SignatureAlgorithm: 12,
 						SignAlg:            "ecdsa",
 						HashAlg:            "sha-512",

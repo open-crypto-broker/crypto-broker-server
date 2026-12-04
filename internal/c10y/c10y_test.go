@@ -7,13 +7,101 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestMLDSAX509Support(t *testing.T) {
+	for _, algorithm := range []Algorithm{MLDSA44, MLDSA65, MLDSA87} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			privateKey, err := mldsa.GenerateKey(MLDSAParameters(algorithm))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			signatureAlgorithm, err := ComposeSignatureAlgorithm(algorithm, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err = ComposeSignatureAlgorithm(algorithm, SHA_256); err == nil {
+				t.Fatal("expected a separate signature hash to be rejected")
+			}
+
+			if !algorithm.IsSupported(SignCertificateSigning) {
+				t.Fatal("expected certificate signing support")
+			}
+
+			bitSize := len(privateKey.PublicKey().Bytes()) * 8
+			for _, constraints := range []BitSizeConstraints{{}, {MinKeySize: bitSize, MaxKeySize: bitSize}, {MinKeySize: bitSize}, {MaxKeySize: bitSize}} {
+				byAlgorithm := map[Algorithm]BitSizeConstraints{algorithm: constraints}
+				if err = ValidatePublicKey(privateKey.PublicKey(), byAlgorithm); err != nil {
+					t.Fatal(err)
+				}
+
+				if err = ValidatePrivateKey(privateKey, byAlgorithm); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, constraints := range []map[Algorithm]BitSizeConstraints{
+				{}, {RSA: {}}, {algorithm: {MinKeySize: bitSize + 1}}, {algorithm: {MaxKeySize: bitSize - 1}},
+			} {
+				if err = ValidatePublicKey(privateKey.PublicKey(), constraints); err == nil {
+					t.Fatal("expected public key constraint failure")
+				}
+
+				if err = ValidatePrivateKey(privateKey, constraints); err == nil {
+					t.Fatal("expected private key constraint failure")
+				}
+			}
+
+			csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+				Subject: pkix.Name{CommonName: "ML-DSA test"},
+			}, privateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			csr, err := x509.ParseCertificateRequest(csrDER)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err = csr.CheckSignature(); err != nil {
+				t.Fatal(err)
+			}
+
+			template := &x509.Certificate{
+				SignatureAlgorithm: signatureAlgorithm,
+				Subject:            csr.Subject, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+				IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+			}
+			certificateDER, err := x509.CreateCertificate(rand.Reader, template, template, csr.PublicKey, privateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			certificate, err := x509.ParseCertificate(certificateDER)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := certificate.CheckSignatureFrom(certificate); err != nil {
+				t.Fatal(err)
+			}
+
+			if certificate.SignatureAlgorithm != signatureAlgorithm || SignatureAlgorithmOIDName(signatureAlgorithm) != strings.ToUpper(string(algorithm)) {
+				t.Fatal("unexpected ML-DSA certificate signature algorithm")
+			}
+		})
+	}
+}
 
 func rsaTestKeyDER(t *testing.T) []byte {
 	t.Helper()
@@ -185,6 +273,31 @@ func TestMLDSADERKeys(t *testing.T) {
 			privateKey, err := ParseMLDSAPrivateKey(privateDER, algorithm)
 			if err != nil || !original.Equal(privateKey) {
 				t.Fatalf("parse PKCS#8 private key: %v", err)
+			}
+			var container struct {
+				Version    int
+				Algorithm  pkix.AlgorithmIdentifier
+				PrivateKey []byte
+			}
+			if _, err = asn1.Unmarshal(privateDER, &container); err != nil {
+				t.Fatal(err)
+			}
+			for _, inner := range []asn1.RawValue{
+				{Class: 2, Tag: 0, Bytes: make([]byte, 31)},
+				{Tag: asn1.TagOctetString, Bytes: make([]byte, 2560)},
+				{Tag: asn1.TagSequence, IsCompound: true, Bytes: []byte{4, 0, 4, 0}},
+			} {
+				container.PrivateKey, err = asn1.Marshal(inner)
+				if err != nil {
+					t.Fatal(err)
+				}
+				invalidDER, marshalErr := asn1.Marshal(container)
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				if _, err = ParsePrivateKeyFromPKCS8DER(invalidDER); err == nil {
+					t.Fatal("expected non-seed-only ML-DSA private key to be rejected")
+				}
 			}
 			publicKey, err := ParseMLDSAPublicKey(publicDER, algorithm)
 			if err != nil || !original.PublicKey().Equal(publicKey) {

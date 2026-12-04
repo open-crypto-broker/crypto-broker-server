@@ -1,13 +1,181 @@
 package procedure
 
 import (
+	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/open-crypto-broker/crypto-broker-server/internal/c10y"
 	protobuf "github.com/open-crypto-broker/crypto-broker-server/internal/gen/cryptobroker/v1"
+	"github.com/open-crypto-broker/crypto-broker-server/internal/profile"
 )
+
+func TestSignCertificateMLDSA(t *testing.T) {
+	loadDefaultProfiles(t)
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, algorithm := range []c10y.Algorithm{c10y.MLDSA44, c10y.MLDSA65, c10y.MLDSA87} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			privateKey, err := mldsa.GenerateKey(c10y.MLDSAParameters(algorithm))
+			if err != nil {
+				t.Fatal(err)
+			}
+			signatureAlgorithm, err := c10y.ComposeSignatureAlgorithm(algorithm, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			configured := profile.Profile{API: profile.ProfileAPI{SignCertificate: profile.ProfileAPISignCertificate{
+				SignAlg: algorithm, SignatureAlgorithm: signatureAlgorithm, SKIHashAlg: c10y.SHA_256,
+				Validity: profile.ProfileAPISignCertificateValidity{NotBeforeOffset: -time.Hour, NotAfterOffset: 365 * 24 * time.Hour},
+				KeyConstraints: profile.ProfileAPISignCertificateKeyConstraints{
+					Subject: map[c10y.Algorithm]c10y.BitSizeConstraints{
+						algorithm: {}, c10y.ECDSA: {MinKeySize: 256, MaxKeySize: 521}, c10y.RSA: {MinKeySize: 2048, MaxKeySize: 4096},
+					},
+					Issuer: map[c10y.Algorithm]c10y.BitSizeConstraints{algorithm: {}},
+				},
+				KeyUsage:         []x509.KeyUsage{x509.KeyUsageDigitalSignature},
+				BasicConstraints: profile.ProfileAPISignCertificateBasicConstraints{PathLenConstraint: -1},
+			}}}
+			privateDER, err := x509.MarshalPKCS8PrivateKey(privateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caTemplate := &x509.Certificate{
+				Subject:   pkix.Name{CommonName: "ML-DSA test CA"},
+				NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(2 * 365 * 24 * time.Hour),
+				IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+			}
+			caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, privateKey.PublicKey(), privateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, err := x509.ParseCertificate(caDER)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+			proc := newTestSign()
+			for _, subject := range []struct {
+				name string
+				key  crypto.Signer
+			}{{"ML-DSA", privateKey}, {"ECDSA", ecdsaKey}, {"RSA", rsaKey}} {
+				t.Run(subject.name, func(t *testing.T) {
+					csrDER, csrErr := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+						Subject: pkix.Name{CommonName: "test client"},
+					}, subject.key)
+					if csrErr != nil {
+						t.Fatal(csrErr)
+					}
+					request := &protobuf.SignCertificateRequest{
+						Csr:    string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})),
+						CaCert: &caPEM, KeySource: certificateSignKeySource(privateDER),
+					}
+					parsed, parseErr := proc.parseRawSignRequest(request)
+					if parseErr != nil {
+						t.Fatal(parseErr)
+					}
+					certificateDER, issueErr := proc.signCertificate(parsed, configured)
+					if issueErr != nil {
+						t.Fatal(issueErr)
+					}
+					certificate, parseErr := x509.ParseCertificate(certificateDER)
+					if parseErr != nil {
+						t.Fatal(parseErr)
+					}
+					if verifyErr := certificate.CheckSignatureFrom(ca); verifyErr != nil {
+						t.Fatal(verifyErr)
+					}
+					if certificate.SignatureAlgorithm != ca.SignatureAlgorithm || c10y.SignatureAlgorithmOIDName(signatureAlgorithm) != strings.ToUpper(string(algorithm)) {
+						t.Fatal("unexpected signature algorithm or descriptor")
+					}
+					if certificate.Subject.CommonName != "test client" || certificate.Issuer.CommonName != ca.Subject.CommonName || certificate.IsCA || certificate.KeyUsage != x509.KeyUsageDigitalSignature || len(certificate.SubjectKeyId) == 0 || !bytes.Equal(certificate.AuthorityKeyId, ca.SubjectKeyId) {
+						t.Fatal("certificate policy or identifiers were not preserved")
+					}
+					csrDER[len(csrDER)-1] ^= 1
+					request.Csr = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}))
+					parsed, parseErr = proc.parseRawSignRequest(request)
+					if parseErr != nil {
+						t.Fatal(parseErr)
+					}
+					if _, issueErr = proc.signCertificate(parsed, configured); issueErr == nil {
+						t.Fatal("expected tampered CSR to be rejected")
+					}
+				})
+			}
+			csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "test client"}}, privateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := &protobuf.SignCertificateRequest{
+				Csr:    string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})),
+				CaCert: &caPEM, KeySource: certificateSignKeySource(privateDER),
+			}
+			otherKey, err := mldsa.GenerateKey(c10y.MLDSAParameters(algorithm))
+			if err != nil {
+				t.Fatal(err)
+			}
+			otherDER, err := x509.MarshalPKCS8PrivateKey(otherKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range [][]byte{otherDER, privateKey.Bytes(), append(bytes.Clone(privateDER), 0), {0x30, 0x00}} {
+				request.KeySource = certificateSignKeySource(key)
+				parsed, parseErr := proc.parseRawSignRequest(request)
+				if parseErr == nil {
+					if _, issueErr := proc.signCertificate(parsed, configured); issueErr == nil {
+						t.Fatal("expected mismatched private key to be rejected")
+					}
+				}
+			}
+			request.KeySource = certificateSignKeySource(privateDER)
+			parsed, err := proc.parseRawSignRequest(&protobuf.SignCertificateRequest{Csr: request.GetCsr(), CaCert: &caPEM, KeySource: certificateSignKeySource(privateDER)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, otherAlgorithm := range []c10y.Algorithm{c10y.MLDSA44, c10y.MLDSA65, c10y.MLDSA87} {
+				if otherAlgorithm == algorithm {
+					continue
+				}
+
+				incompatible := configured
+				incompatible.API.SignCertificate.KeyConstraints.Subject = map[c10y.Algorithm]c10y.BitSizeConstraints{otherAlgorithm: {}}
+				if _, err = proc.signCertificate(parsed, incompatible); err == nil {
+					t.Fatal("expected incompatible profile to be rejected")
+				}
+			}
+			t.Run("validity policy", func(t *testing.T) {
+				tooLate := time.Now().Add(3 * 365 * 24 * time.Hour)
+				parsed.validNotAfter = &tooLate
+				if _, err := proc.signCertificate(parsed, configured); err == nil {
+					t.Fatal("expected validity beyond profile bounds to be rejected")
+				}
+				parsed.validNotAfter = nil
+			})
+			t.Run("signature algorithm mismatch", func(t *testing.T) {
+				configured.API.SignCertificate.SignatureAlgorithm = x509.ECDSAWithSHA256
+				if _, err := proc.signCertificate(parsed, configured); err == nil {
+					t.Fatal("expected issuer/signature algorithm mismatch to be rejected")
+				}
+			})
+		})
+	}
+}
 
 var caPrivateKeyPKCS8DER = []byte(
 	"\x30\x81\xee\x02\x01\x00\x30\x10\x06\x07\x2a\x86\x48\xce\x3d\x02" +

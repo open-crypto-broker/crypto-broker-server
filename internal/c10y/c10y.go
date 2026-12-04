@@ -3,6 +3,7 @@ package c10y
 
 import (
 	"crypto/ecdsa"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -238,6 +239,16 @@ func MapExtKeyUsage(in string) (x509.ExtKeyUsage, error) {
 // in that case function will return non-nil error.
 func ComposeSignatureAlgorithm(signAlg, hashAlg Algorithm) (x509.SignatureAlgorithm, error) {
 	switch signAlg {
+	case MLDSA44, MLDSA65, MLDSA87:
+		if hashAlg != "" {
+			return 0, fmt.Errorf("HashAlg must be omitted for %s", signAlg)
+		}
+
+		return map[Algorithm]x509.SignatureAlgorithm{
+			MLDSA44: x509.MLDSA44,
+			MLDSA65: x509.MLDSA65,
+			MLDSA87: x509.MLDSA87,
+		}[signAlg], nil
 	case ECDSA:
 		if hashAlg == SHA_256 {
 			return x509.ECDSAWithSHA256, nil
@@ -287,6 +298,12 @@ func SignatureAlgorithmOIDName(alg x509.SignatureAlgorithm) string {
 		return "sha384WithRSAEncryption"
 	case x509.SHA512WithRSA:
 		return "sha512WithRSAEncryption"
+	case x509.MLDSA44:
+		return "ML-DSA-44"
+	case x509.MLDSA65:
+		return "ML-DSA-65"
+	case x509.MLDSA87:
+		return "ML-DSA-87"
 	default:
 		return alg.String()
 	}
@@ -300,6 +317,32 @@ type BitSizeConstraints struct {
 // ValidatePublicKey takes public key and validates it against given constraints map
 func ValidatePublicKey(pubKey any, constraintsByAlg map[Algorithm]BitSizeConstraints) error {
 	switch pkey := pubKey.(type) {
+	case *mldsa.PublicKey:
+		var algorithm Algorithm
+		switch pkey.Parameters() {
+		case mldsa.MLDSA44():
+			algorithm = MLDSA44
+		case mldsa.MLDSA65():
+			algorithm = MLDSA65
+		case mldsa.MLDSA87():
+			algorithm = MLDSA87
+		}
+
+		constraints, ok := constraintsByAlg[algorithm]
+		if !ok {
+			return fmt.Errorf("%w for '%s' algorithm", ErrMissingKeyConstraints, algorithm)
+		}
+
+		bitSize := len(pkey.Bytes()) * 8
+		if constraints.MinKeySize != 0 && bitSize < constraints.MinKeySize {
+			return fmt.Errorf("expected public key to be at least %d size, got: %d", constraints.MinKeySize, bitSize)
+		}
+
+		if constraints.MaxKeySize != 0 && bitSize > constraints.MaxKeySize {
+			return fmt.Errorf("expected public key to be at most %d size, got: %d", constraints.MaxKeySize, bitSize)
+		}
+
+		return nil
 	case *ecdsa.PublicKey:
 		constraints, ok := constraintsByAlg[ECDSA]
 		if !ok {
@@ -344,6 +387,8 @@ func ValidatePublicKey(pubKey any, constraintsByAlg map[Algorithm]BitSizeConstra
 // ValidatePrivateKey takes private key and validates it against given constraints map
 func ValidatePrivateKey(privKey any, constraintsByAlg map[Algorithm]BitSizeConstraints) error {
 	switch pkey := privKey.(type) {
+	case *mldsa.PrivateKey:
+		return ValidatePublicKey(pkey.PublicKey(), constraintsByAlg)
 	case *ecdsa.PrivateKey:
 		constraints, ok := constraintsByAlg[ECDSA]
 		if !ok {
