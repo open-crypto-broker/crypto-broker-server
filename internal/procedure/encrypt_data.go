@@ -63,7 +63,7 @@ func (procedure *EncryptData) Execute(req *protobuf.EncryptDataRequest) (*protob
 		Descriptor_: &protobuf.CryptoDescriptor{
 			Profile:   reqProfile.Name,
 			Operation: "EncryptData",
-			Algorithm: reqProfile.API.EncryptData.EncryptAlg.String(),
+			Algorithm: fmt.Sprintf("aes-%d-gcm", reqProfile.API.EncryptData.KeySize),
 		},
 	}, nil
 }
