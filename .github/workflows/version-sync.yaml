@@ -18,6 +18,6 @@ jobs:
     name: Version Sync Check
     permissions:
       contents: read # required for checkout
-    uses: open-crypto-broker/.github/.github/workflows/version-sync-check.yaml@main # nolint # zizmor: ignore[unpinned-uses]
+    uses: open-crypto-broker/.github/.github/workflows/version-sync-check.yaml@ee56af26fef6aca66b4bed49b5e6dfa13310f671 # v0.1.0
     with:
       language: go
