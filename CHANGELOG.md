@@ -3,6 +3,16 @@
 The list of commits in this changelog is automatically generated in the release process.
 The commits follow the Conventional Commit specification.
 
+## [0.6.2] - 2026-12-17
+
+### 🚀 Features
+
+- Pin internal workflows (#195)
+- Pin Taskfile version (#194)
+- Configure SHAKE output size (#188)
+- Updated dependencies and minimal go version, updated descriptor
+- Quantum safe certificate signing
+
 ## [0.6.1] - 2026-11-30
 
 ### 🚀 Features
