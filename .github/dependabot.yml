@@ -7,12 +7,18 @@ updates:
       day: "sunday"
     open-pull-requests-limit: 10
     groups:
+      # Shared workflows and actions from open-crypto-broker/.github, all versions in one PR.
+      internal-workflows:
+        patterns:
+          - "open-crypto-broker/*"
       actions-minor:
         update-types:
           - "minor"
           - "patch"
     cooldown:
       default-days: 7
+      exclude:
+        - "open-crypto-broker/*"
   - package-ecosystem: "gitsubmodule" # zizmor: ignore[dependabot-cooldown]
     # Look for the .gitmodules file in the root of the repository to find submodules.
     directory: "/"
