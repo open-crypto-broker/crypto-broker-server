@@ -31,7 +31,7 @@ func ParseMLDSAPublicKey(derBytes []byte, algorithm Algorithm) (*mldsa.PublicKey
 	return publicKey, nil
 }
 
-// MLDSAParameters returns the FIPS 204 parameter set configured by a profile.
+// MLDSAParameters returns the FIPS 204 parameter set identified by an algorithm.
 func MLDSAParameters(algorithm Algorithm) mldsa.Parameters {
 	switch algorithm {
 	case MLDSA44:

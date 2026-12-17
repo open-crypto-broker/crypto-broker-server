@@ -76,29 +76,25 @@ func TestRetrieve(t *testing.T) {
 				API: ProfileAPI{
 					HashData: ProfileAPIHashData{HashAlg: "sha3-512"},
 					SignData: ProfileAPISignData{
-						SigningMode: SigningModeLegacy, SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: SignatureFormatRAW,
-						KeyConstraints: map[c10y.Algorithm]c10y.BitSizeConstraints{c10y.ECDSA: {MinKeySize: 384, MaxKeySize: 521}},
+						SignatureFormat: SignatureFormatRAW,
+						SignatureAlgorithm: map[c10y.Algorithm]AlgorithmEntry{
+							c10y.ECDSA: {MinKeySize: 384, MaxKeySize: 521, HashAlg: c10y.SHA_512},
+						},
 					},
 					EncryptData: ProfileAPIEncryptData{
 						EncryptAlg: c10y.AES_GCM,
 						KeySize:    256,
 					},
 					SignCertificate: ProfileAPISignCertificate{
-						SigningMode:        SigningModeLegacy,
-						SignatureAlgorithm: 12,
-						SignAlg:            "ecdsa",
-						HashAlg:            "sha-512",
-						SKIHashAlg:         "sha-256",
-						Validity:           ProfileAPISignCertificateValidity{NotBeforeOffset: -3600000000000, NotAfterOffset: 31536000000000000},
-						KeyConstraints: ProfileAPISignCertificateKeyConstraints{
-							Subject: map[c10y.Algorithm]c10y.BitSizeConstraints{
-								c10y.RSA:   {MinKeySize: 2048, MaxKeySize: 4096},
-								c10y.ECDSA: {MinKeySize: 256, MaxKeySize: 521},
-							},
-							Issuer: map[c10y.Algorithm]c10y.BitSizeConstraints{
-								c10y.ECDSA: {MinKeySize: 384, MaxKeySize: 521},
-							},
+						SignatureAlgorithm: map[c10y.Algorithm]AlgorithmEntry{
+							c10y.ECDSA: {MinKeySize: 384, MaxKeySize: 521, HashAlg: c10y.SHA_512},
 						},
+						SubjectPublicKeyInfo: map[c10y.Algorithm]AlgorithmEntry{
+							c10y.RSA:   {MinKeySize: 2048, MaxKeySize: 4096},
+							c10y.ECDSA: {MinKeySize: 256, MaxKeySize: 521},
+						},
+						SKIHashAlg:       "sha-256",
+						Validity:         ProfileAPISignCertificateValidity{NotBeforeOffset: -3600000000000, NotAfterOffset: 31536000000000000},
 						KeyUsage:         []x509.KeyUsage{1, 4},
 						ExtendedKeyUsage: []x509.ExtKeyUsage{2},
 						BasicConstraints: ProfileAPISignCertificateBasicConstraints{
@@ -150,8 +146,10 @@ func Test_convertRawProfilesData(t *testing.T) {
 							HashAlg: "sha3-512",
 						},
 						SignData: rawProfileAPISignData{
-							SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "RAW",
-							KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ECDSA": {MinKeySize: 384, MaxKeySize: 521}},
+							SignatureFormat: "RAW",
+							SignatureAlgorithm: map[string]rawProfileAlgorithmEntry{
+								"ECDSA": {MinKeySize: 384, MaxKeySize: 521, HashAlg: "sha-512"},
+							},
 						},
 					},
 				},
@@ -161,20 +159,16 @@ func Test_convertRawProfilesData(t *testing.T) {
 					Name: "Default",
 					API: ProfileAPI{
 						SignCertificate: ProfileAPISignCertificate{
-							SignAlg:            "",
-							HashAlg:            "",
-							SignatureAlgorithm: 0,
-							Validity:           ProfileAPISignCertificateValidity{NotBeforeOffset: 0, NotAfterOffset: 0},
-							KeyConstraints: ProfileAPISignCertificateKeyConstraints{
-								Subject: map[c10y.Algorithm]c10y.BitSizeConstraints(nil),
-								Issuer:  map[c10y.Algorithm]c10y.BitSizeConstraints(nil)},
+							Validity:         ProfileAPISignCertificateValidity{NotBeforeOffset: 0, NotAfterOffset: 0},
 							KeyUsage:         []x509.KeyUsage(nil),
 							ExtendedKeyUsage: []x509.ExtKeyUsage(nil),
 							BasicConstraints: ProfileAPISignCertificateBasicConstraints{CA: false, PathLenConstraint: 0}},
 						HashData: ProfileAPIHashData{HashAlg: "sha3-512"},
 						SignData: ProfileAPISignData{
-							SigningMode: SigningModeLegacy, SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: SignatureFormatRAW,
-							KeyConstraints: map[c10y.Algorithm]c10y.BitSizeConstraints{c10y.ECDSA: {MinKeySize: 384, MaxKeySize: 521}},
+							SignatureFormat: SignatureFormatRAW,
+							SignatureAlgorithm: map[c10y.Algorithm]AlgorithmEntry{
+								c10y.ECDSA: {MinKeySize: 384, MaxKeySize: 521, HashAlg: c10y.SHA_512},
+							},
 						},
 					}},
 			},
@@ -190,8 +184,10 @@ func Test_convertRawProfilesData(t *testing.T) {
 							HashAlg: "sha3-512",
 						},
 						SignData: rawProfileAPISignData{
-							SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "RAW",
-							KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ECDSA": {MinKeySize: 384, MaxKeySize: 521}},
+							SignatureFormat: "RAW",
+							SignatureAlgorithm: map[string]rawProfileAlgorithmEntry{
+								"ECDSA": {MinKeySize: 384, MaxKeySize: 521, HashAlg: "sha-512"},
+							},
 						},
 					},
 				},
@@ -202,8 +198,10 @@ func Test_convertRawProfilesData(t *testing.T) {
 							HashAlg: "sha3-256",
 						},
 						SignData: rawProfileAPISignData{
-							SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "RAW",
-							KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ECDSA": {MinKeySize: 384, MaxKeySize: 521}},
+							SignatureFormat: "RAW",
+							SignatureAlgorithm: map[string]rawProfileAlgorithmEntry{
+								"ECDSA": {MinKeySize: 384, MaxKeySize: 521, HashAlg: "sha-512"},
+							},
 						},
 					},
 				},

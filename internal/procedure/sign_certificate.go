@@ -48,6 +48,11 @@ func (procedure *SignCertificate) Execute(req *protobuf.SignCertificateRequest) 
 		return nil, ArgumentError("error parsing request data: %w", err)
 	}
 
+	signatureAlgorithm, err := certificateSignatureAlgorithm(input.caPrivateKey, reqProfile)
+	if err != nil {
+		return nil, err
+	}
+
 	clientCRTRaw, err := procedure.signCertificate(input, reqProfile)
 	if err != nil {
 		return nil, fmt.Errorf("error while signing data: %w", err)
@@ -58,7 +63,7 @@ func (procedure *SignCertificate) Execute(req *protobuf.SignCertificateRequest) 
 		Descriptor_: &protobuf.CryptoDescriptor{
 			Profile:   reqProfile.Name,
 			Operation: "SignCertificate",
-			Algorithm: c10y.SignatureAlgorithmOIDName(reqProfile.API.SignCertificate.SignatureAlgorithm),
+			Algorithm: c10y.SignatureAlgorithmOIDName(signatureAlgorithm),
 		},
 	}
 	switch req.GetOutputFormat() {
@@ -101,21 +106,25 @@ func (procedure *SignCertificate) signCertificate(req signCertificateRequest, p 
 		subject = *req.subject
 	}
 
-	if err = c10y.ValidatePublicKey(req.csr.PublicKey, p.API.SignCertificate.KeyConstraints.Subject); err != nil {
+	if err = c10y.ValidatePublicKey(req.csr.PublicKey, keySizeConstraints(p.API.SignCertificate.SubjectPublicKeyInfo)); err != nil {
 		if errors.Is(err, c10y.ErrMissingKeyConstraints) {
-			return nil, ArgumentError("profile does not contain key constraints for algorithm used in the CSR's public key, err: %w", err)
+			return nil, ArgumentError("SignCertificate profile does not allow the CSR public key algorithm: %w", err)
 		}
 
 		return nil, ArgumentError("invalid public key, err: %w", err)
 	}
 
-	// Check whether the private key from the CA is secure enough according to profile
-	if err = c10y.ValidatePrivateKey(req.caPrivateKey, p.API.SignCertificate.KeyConstraints.Issuer); err != nil {
+	signatureAlgorithm, err := certificateSignatureAlgorithm(req.caPrivateKey, p)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = c10y.ValidatePrivateKey(req.caPrivateKey, keySizeConstraints(p.API.SignCertificate.SignatureAlgorithm)); err != nil {
 		if errors.Is(err, c10y.ErrMissingKeyConstraints) {
-			return nil, fmt.Errorf("profile does not contain key constraints for algorithm used in the CA's private key, err: %w", err)
+			return nil, ArgumentError("SignCertificate profile does not allow the CA private key algorithm: %w", err)
 		}
 
-		return nil, err
+		return nil, ArgumentError("CA private key does not satisfy SignCertificate profile constraints: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -147,7 +156,7 @@ func (procedure *SignCertificate) signCertificate(req signCertificateRequest, p 
 		CrlDistributionPoints: req.CrlDistributionPoints,
 		IsCA:                  p.API.SignCertificate.BasicConstraints.CA,
 		PathLenConstraint:     p.API.SignCertificate.BasicConstraints.PathLenConstraint,
-		SignatureAlgorithm:    p.API.SignCertificate.SignatureAlgorithm,
+		SignatureAlgorithm:    signatureAlgorithm,
 		SKIHashAlg:            p.API.SignCertificate.SKIHashAlg,
 	}
 
@@ -159,6 +168,37 @@ func (procedure *SignCertificate) signCertificate(req signCertificateRequest, p 
 	}
 
 	return s.SignCertificate(input)
+}
+
+func certificateSignatureAlgorithm(key any, p profile.Profile) (x509.SignatureAlgorithm, error) {
+	algorithm, concreteAlgorithm, _, err := c10y.KeyAlgorithmAndSize(key)
+	if err != nil {
+		return 0, ArgumentError("SignCertificate profile cannot determine the CA key algorithm: %w", err)
+	}
+
+	entry, ok := p.API.SignCertificate.SignatureAlgorithm[algorithm]
+	if !ok {
+		return 0, ArgumentError("SignCertificate profile does not allow CA key algorithm %q", algorithm)
+	}
+
+	signatureAlgorithm, err := c10y.ComposeSignatureAlgorithm(concreteAlgorithm, entry.HashAlg)
+	if err != nil {
+		return 0, ArgumentError("invalid SignCertificate profile signature algorithm: %w", err)
+	}
+
+	return signatureAlgorithm, nil
+}
+
+func keySizeConstraints(entries map[c10y.Algorithm]profile.AlgorithmEntry) map[c10y.Algorithm]c10y.BitSizeConstraints {
+	constraints := make(map[c10y.Algorithm]c10y.BitSizeConstraints, len(entries))
+	for algorithm, entry := range entries {
+		constraints[algorithm] = c10y.BitSizeConstraints{
+			MinKeySize: entry.MinKeySize,
+			MaxKeySize: entry.MaxKeySize,
+		}
+	}
+
+	return constraints
 }
 
 // parseRawSignRequest parses the request and returns the signClientInput

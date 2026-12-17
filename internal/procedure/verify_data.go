@@ -1,12 +1,14 @@
 package procedure
 
 import (
+	"crypto/mldsa"
+
 	"github.com/open-crypto-broker/crypto-broker-server/internal/c10y"
 	protobuf "github.com/open-crypto-broker/crypto-broker-server/internal/gen/cryptobroker/v1"
 	"github.com/open-crypto-broker/crypto-broker-server/internal/profile"
 )
 
-// VerifyData verifies arbitrary input using the legacy algorithm selected by the profile.
+// VerifyData verifies arbitrary input using an algorithm permitted by the profile.
 type VerifyData struct {
 	cryptographicEngineNative *c10y.LibraryNative
 }
@@ -25,10 +27,6 @@ func (procedure *VerifyData) Execute(req *protobuf.VerifyDataRequest) (*protobuf
 		return nil, err
 	}
 
-	if reqProfile.API.SignData.SigningMode == profile.SigningModePostQuantum {
-		return procedure.executeMLDSA(req, reqProfile, format)
-	}
-
 	key, err := singleRawSigningKey(req.GetKeySource())
 	if err != nil {
 		return nil, err
@@ -37,10 +35,29 @@ func (procedure *VerifyData) Execute(req *protobuf.VerifyDataRequest) (*protobuf
 	if err != nil {
 		return nil, ArgumentError("could not parse public key: %w", err)
 	}
-	if validationErr := c10y.ValidatePublicKey(publicKey, reqProfile.API.SignData.KeyConstraints); validationErr != nil {
+	algorithm, _, _, err := c10y.KeyAlgorithmAndSize(publicKey)
+	if err != nil {
+		return nil, ArgumentError("unsupported SignData public key: %w", err)
+	}
+
+	entry, ok := reqProfile.API.SignData.SignatureAlgorithm[algorithm]
+	if !ok {
+		return nil, ArgumentError("SignData profile does not allow public key algorithm %q", algorithm)
+	}
+
+	if validationErr := c10y.ValidatePublicKey(publicKey, keySizeConstraints(reqProfile.API.SignData.SignatureAlgorithm)); validationErr != nil {
 		return nil, ArgumentError("public key does not satisfy SignData profile constraints: %w", validationErr)
 	}
-	engine, err := signingEngine(procedure.cryptographicEngineNative, reqProfile)
+
+	if algorithm == c10y.MLDSA {
+		mldsaPublicKey, ok := publicKey.(*mldsa.PublicKey)
+		if !ok {
+			return nil, ArgumentError("VerifyData ML-DSA profile received an incompatible public key")
+		}
+
+		return procedure.executeMLDSAWithKey(req, format, mldsaPublicKey)
+	}
+	engine, err := signingEngine(procedure.cryptographicEngineNative, algorithm, entry.HashAlg)
 	if err != nil {
 		return nil, err
 	}
@@ -52,8 +69,8 @@ func (procedure *VerifyData) Execute(req *protobuf.VerifyDataRequest) (*protobuf
 		PublicKey: publicKey,
 		Data:      req.GetInput(),
 		Signature: signature,
-		SignAlg:   reqProfile.API.SignData.SignAlg,
-		HashAlg:   reqProfile.API.SignData.HashAlg,
+		SignAlg:   algorithm,
+		HashAlg:   entry.HashAlg,
 	})
 	if err != nil {
 		return nil, ArgumentError("could not verify data: %w", err)
@@ -67,10 +84,36 @@ func (procedure *VerifyData) executeMLDSA(req *protobuf.VerifyDataRequest, reqPr
 	if err != nil {
 		return nil, err
 	}
-	publicKey, err := c10y.ParseMLDSAPublicKey(publicKeyBytes, reqProfile.API.SignData.SignAlg)
+	parsedKey, err := c10y.ParsePublicKeyFromDER(publicKeyBytes)
 	if err != nil {
 		return nil, ArgumentError("could not parse ML-DSA public key: %w", err)
 	}
+	publicKey, ok := parsedKey.(*mldsa.PublicKey)
+	if !ok {
+		return nil, ArgumentError("SignData profile does not select an ML-DSA public key")
+	}
+
+	algorithm, _, _, err := c10y.KeyAlgorithmAndSize(publicKey)
+	if err != nil {
+		return nil, ArgumentError("unsupported ML-DSA public key: %w", err)
+	}
+
+	if algorithm != c10y.MLDSA {
+		return nil, ArgumentError("SignData profile does not select an ML-DSA public key")
+	}
+
+	if _, ok := reqProfile.API.SignData.SignatureAlgorithm[algorithm]; !ok {
+		return nil, ArgumentError("SignData profile does not allow public key algorithm %q", algorithm)
+	}
+
+	if err := c10y.ValidatePublicKey(publicKey, keySizeConstraints(reqProfile.API.SignData.SignatureAlgorithm)); err != nil {
+		return nil, ArgumentError("public key does not satisfy SignData profile constraints: %w", err)
+	}
+
+	return procedure.executeMLDSAWithKey(req, format, publicKey)
+}
+
+func (procedure *VerifyData) executeMLDSAWithKey(req *protobuf.VerifyDataRequest, format protobuf.SignatureFormat, publicKey *mldsa.PublicKey) (*protobuf.VerifyDataResponse, error) {
 	signature, err := decodeSignature(format, publicKey, req.GetSignature())
 	if err != nil {
 		return nil, err

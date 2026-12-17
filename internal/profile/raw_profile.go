@@ -52,16 +52,24 @@ type rawProfileAPIHashData struct {
 }
 
 type rawProfileAPISignData struct {
-	SigningMode     string                                     `yaml:"SigningMode"`
-	SignAlg         string                                     `yaml:"SignAlg"`
-	HashAlg         string                                     `yaml:"HashAlg"`
-	SignatureFormat string                                     `yaml:"SignatureFormat"`
-	KeyConstraints  map[string]rawProfileAPISignDataConstraint `yaml:"KeyConstraints"`
+	SignatureFormat    string                              `yaml:"SignatureFormat"`
+	SignatureAlgorithm map[string]rawProfileAlgorithmEntry `yaml:"SignatureAlgorithm"`
+
+	LegacySigningMode *string                                     `yaml:"SigningMode"`
+	LegacySignAlg     *string                                     `yaml:"SignAlg"`
+	LegacyHashAlg     *string                                     `yaml:"HashAlg"`
+	LegacyConstraints *map[string]rawProfileAPISignDataConstraint `yaml:"KeyConstraints"`
 }
 
 type rawProfileAPISignDataConstraint struct {
 	MinKeySize int `yaml:"MinKeySize"`
 	MaxKeySize int `yaml:"MaxKeySize"`
+}
+
+type rawProfileAlgorithmEntry struct {
+	MinKeySize int    `yaml:"MinKeySize"`
+	MaxKeySize int    `yaml:"MaxKeySize"`
+	HashAlg    string `yaml:"HashAlg"`
 }
 
 type rawProfileAPIEncryptData struct {
@@ -70,15 +78,18 @@ type rawProfileAPIEncryptData struct {
 }
 
 type rawProfileAPISignCertificate struct {
-	SigningMode      string                                       `yaml:"SigningMode"`
-	SignAlg          string                                       `yaml:"SignAlg"`
-	HashAlg          string                                       `yaml:"HashAlg"`
-	SKIHashAlg       string                                       `yaml:"SKIHashAlg"`
-	Validity         rawProfileAPISignCertificateValidity         `yaml:"Validity"`
-	KeyConstraints   rawProfileAPISignCertificateKeyConstraints   `yaml:"KeyConstraints"`
-	KeyUsage         []string                                     `yaml:"KeyUsage"`
-	ExtendedKeyUsage []string                                     `yaml:"ExtendedKeyUsage"`
-	BasicConstraints rawProfileAPISignCertificateBasicConstraints `yaml:"BasicConstraints"`
+	SignatureAlgorithm   map[string]rawProfileAlgorithmEntry          `yaml:"SignatureAlgorithm"`
+	SubjectPublicKeyInfo map[string]rawProfileAlgorithmEntry          `yaml:"SubjectPublicKeyInfo"`
+	SKIHashAlg           string                                       `yaml:"SKIHashAlg"`
+	Validity             rawProfileAPISignCertificateValidity         `yaml:"Validity"`
+	KeyUsage             []string                                     `yaml:"KeyUsage"`
+	ExtendedKeyUsage     []string                                     `yaml:"ExtendedKeyUsage"`
+	BasicConstraints     rawProfileAPISignCertificateBasicConstraints `yaml:"BasicConstraints"`
+
+	LegacySigningMode *string                                     `yaml:"SigningMode"`
+	LegacySignAlg     *string                                     `yaml:"SignAlg"`
+	LegacyHashAlg     *string                                     `yaml:"HashAlg"`
+	LegacyConstraints *rawProfileAPISignCertificateKeyConstraints `yaml:"KeyConstraints"`
 }
 
 type rawProfileAPISignCertificateValidity struct {
@@ -112,19 +123,13 @@ func (p rawProfile) mapToProfile() (Profile, error) {
 	}
 
 	if !reflect.DeepEqual(p.API.SignData, rawProfileAPISignData{}) {
-		keyConstraints := make(map[c10y.Algorithm]c10y.BitSizeConstraints, len(p.API.SignData.KeyConstraints))
-		for algorithm, constraints := range p.API.SignData.KeyConstraints {
-			keyConstraints[c10y.NewAlgorithm(algorithm)] = c10y.BitSizeConstraints{
-				MinKeySize: constraints.MinKeySize,
-				MaxKeySize: constraints.MaxKeySize,
-			}
+		signatureAlgorithms, err := mapAlgorithmEntries(p.API.SignData.SignatureAlgorithm)
+		if err != nil {
+			return Profile{}, fmt.Errorf("invalid SignData SignatureAlgorithm: %w", err)
 		}
 		api.SignData = ProfileAPISignData{
-			SigningMode:     SigningMode(strings.ToLower(p.API.SignData.SigningMode)),
-			SignAlg:         c10y.NewAlgorithm(p.API.SignData.SignAlg),
-			HashAlg:         c10y.NewAlgorithm(p.API.SignData.HashAlg),
-			SignatureFormat: SignatureFormat(strings.ToUpper(p.API.SignData.SignatureFormat)),
-			KeyConstraints:  keyConstraints,
+			SignatureFormat:    SignatureFormat(strings.ToUpper(p.API.SignData.SignatureFormat)),
+			SignatureAlgorithm: signatureAlgorithms,
 		}
 	}
 
@@ -146,21 +151,16 @@ func (p rawProfile) mapToProfile() (Profile, error) {
 		if err != nil {
 			return Profile{}, fmt.Errorf("could not convert not after offset to %T, err: %w", time.Duration(1), err)
 		}
-		// Key constraints
-		subjectContraints := make(map[c10y.Algorithm]c10y.BitSizeConstraints, len(p.API.SignCertificate.KeyConstraints.Subject))
-		for alg, kc := range p.API.SignCertificate.KeyConstraints.Subject {
-			subjectContraints[c10y.NewAlgorithm(alg)] = c10y.BitSizeConstraints{
-				MinKeySize: kc.MinKeySize,
-				MaxKeySize: kc.MaxKeySize,
-			}
+		signatureAlgorithms, err := mapAlgorithmEntries(p.API.SignCertificate.SignatureAlgorithm)
+		if err != nil {
+			return Profile{}, fmt.Errorf("invalid SignCertificate SignatureAlgorithm: %w", err)
 		}
-		issuerContraints := make(map[c10y.Algorithm]c10y.BitSizeConstraints, len(p.API.SignCertificate.KeyConstraints.Issuer))
-		for alg, kc := range p.API.SignCertificate.KeyConstraints.Issuer {
-			issuerContraints[c10y.NewAlgorithm(alg)] = c10y.BitSizeConstraints{
-				MinKeySize: kc.MinKeySize,
-				MaxKeySize: kc.MaxKeySize,
-			}
+
+		subjectPublicKeyInfo, err := mapAlgorithmEntries(p.API.SignCertificate.SubjectPublicKeyInfo)
+		if err != nil {
+			return Profile{}, fmt.Errorf("invalid SignCertificate SubjectPublicKeyInfo: %w", err)
 		}
+
 		// Key usage
 		ckus := []x509.KeyUsage{}
 		for _, cku := range p.API.SignCertificate.KeyUsage {
@@ -184,15 +184,10 @@ func (p rawProfile) mapToProfile() (Profile, error) {
 			ekus = append(ekus, ku)
 		}
 
-		signAlg, hashAlg := c10y.NewAlgorithm(p.API.SignCertificate.SignAlg), c10y.NewAlgorithm(p.API.SignCertificate.HashAlg)
 		skiHashAlg := c10y.NewAlgorithm(p.API.SignCertificate.SKIHashAlg)
 		if p.API.SignCertificate.SKIHashAlg == "" {
 			skiHashAlg = c10y.SHA_1
 			slog.Warn("SKIHashAlg is not set; defaulting to deprecated sha-1, set an explicit value", "profile", p.Name)
-		}
-		signatureAlgorithm, err := c10y.ComposeSignatureAlgorithm(signAlg, hashAlg)
-		if err != nil {
-			return Profile{}, fmt.Errorf("problem with signature algorithm, err: %w", err)
 		}
 
 		pathLenConstraint := -1 // Default value, equivalent to unset in the certificate
@@ -200,24 +195,13 @@ func (p rawProfile) mapToProfile() (Profile, error) {
 			pathLenConstraint = *p.API.SignCertificate.BasicConstraints.PathLenConstraint
 		}
 
-		signingMode := SigningMode(strings.ToLower(p.API.SignCertificate.SigningMode))
-		if signingMode == "" {
-			signingMode = SigningModeLegacy
-		}
-
 		api.SignCertificate = ProfileAPISignCertificate{
-			SigningMode:        signingMode,
-			SignAlg:            signAlg,
-			HashAlg:            hashAlg,
-			SKIHashAlg:         skiHashAlg,
-			SignatureAlgorithm: signatureAlgorithm,
+			SignatureAlgorithm:   signatureAlgorithms,
+			SubjectPublicKeyInfo: subjectPublicKeyInfo,
+			SKIHashAlg:           skiHashAlg,
 			Validity: ProfileAPISignCertificateValidity{
 				NotBeforeOffset: notBeforeOffset,
 				NotAfterOffset:  notAfterOffset,
-			},
-			KeyConstraints: ProfileAPISignCertificateKeyConstraints{
-				Subject: subjectContraints,
-				Issuer:  issuerContraints,
 			},
 			KeyUsage:         ckus,
 			ExtendedKeyUsage: ekus,
@@ -281,12 +265,8 @@ func (api rawProfileAPI) validate() error {
 }
 
 func (api rawProfileAPISignData) validate() error {
-	mode := SigningMode(strings.ToLower(api.SigningMode))
-	if mode != SigningModeLegacy && mode != SigningModeHybrid && mode != SigningModePostQuantum {
-		return fmt.Errorf("unsupported signing mode: %q, available values: [%s %s %s]", api.SigningMode, SigningModeLegacy, SigningModeHybrid, SigningModePostQuantum)
-	}
-	if mode == SigningModeHybrid {
-		return fmt.Errorf("signing mode %q is not supported by the configured cryptographic engine", mode)
+	if api.LegacySigningMode != nil || api.LegacySignAlg != nil || api.LegacyHashAlg != nil || api.LegacyConstraints != nil {
+		return errors.New("SignData uses removed fields; configure SignatureAlgorithm entries instead")
 	}
 
 	format := SignatureFormat(strings.ToUpper(api.SignatureFormat))
@@ -297,36 +277,108 @@ func (api rawProfileAPISignData) validate() error {
 		return fmt.Errorf("signature format %q is not supported by the configured cryptographic engine", format)
 	}
 
-	signAlg := c10y.NewAlgorithm(api.SignAlg)
-	if mode == SigningModeLegacy && !signAlg.IsSupported(c10y.SignDataSigning) {
-		return fmt.Errorf("unsupported signing algorithm: %s, available algorithms: %v", signAlg, c10y.SignDataSigningAlgorithmsSupported)
-	}
-	if mode == SigningModePostQuantum && !slices.Contains(c10y.SignDataPostQuantumAlgorithmsSupported, signAlg) {
-		return fmt.Errorf("unsupported post-quantum signing algorithm: %s, available algorithms: %v", signAlg, c10y.SignDataPostQuantumAlgorithmsSupported)
-	}
+	return validateAlgorithmEntries("SignData.SignatureAlgorithm", api.SignatureAlgorithm, true)
+}
 
-	hashAlg := c10y.NewAlgorithm(api.HashAlg)
-	if mode == SigningModeLegacy && !hashAlg.IsSupported(c10y.SignDataHashing) {
-		return fmt.Errorf("unsupported signing hash algorithm: %s, available algorithms: %v", hashAlg, c10y.SignDataHashingAlgorithmsSupported)
-	}
+func mapAlgorithmEntries(entries map[string]rawProfileAlgorithmEntry) (map[c10y.Algorithm]AlgorithmEntry, error) {
+	mapped := make(map[c10y.Algorithm]AlgorithmEntry, len(entries))
+	for name, entry := range entries {
+		algorithm := c10y.NewAlgorithm(name)
+		if _, exists := mapped[algorithm]; exists {
+			return nil, fmt.Errorf("duplicate algorithm key %q", name)
+		}
 
-	var constraints rawProfileAPISignDataConstraint
-	ok := false
-	for algorithm, candidate := range api.KeyConstraints {
-		if c10y.NewAlgorithm(algorithm) == signAlg {
-			constraints = candidate
-			ok = true
-			break
+		mapped[algorithm] = AlgorithmEntry{
+			MinKeySize: entry.MinKeySize,
+			MaxKeySize: entry.MaxKeySize,
+			HashAlg:    c10y.NewAlgorithm(entry.HashAlg),
 		}
 	}
-	if !ok && mode == SigningModeLegacy {
-		return fmt.Errorf("missing key constraints for signing algorithm %q", signAlg)
-	}
-	if ok && (constraints.MinKeySize <= 0 || constraints.MaxKeySize <= 0 || constraints.MinKeySize > constraints.MaxKeySize) {
-		return fmt.Errorf("invalid key constraints for signing algorithm %q", signAlg)
+
+	return mapped, nil
+}
+
+func validateAlgorithmEntries(field string, entries map[string]rawProfileAlgorithmEntry, signatureAlgorithm bool) error {
+	if len(entries) == 0 {
+		return fmt.Errorf("%s must contain at least one algorithm entry", field)
 	}
 
-	return nil
+	var err error
+	seen := make(map[c10y.Algorithm]struct{}, len(entries))
+	for name, entry := range entries {
+		algorithm := c10y.NewAlgorithm(name)
+		if _, ok := seen[algorithm]; ok {
+			err = errors.Join(err, fmt.Errorf("%s has duplicate algorithm key %q", field, name))
+			continue
+		}
+		seen[algorithm] = struct{}{}
+
+		if algorithm != c10y.RSA && algorithm != c10y.ECDSA && algorithm != c10y.MLDSA {
+			err = errors.Join(err, fmt.Errorf("%s has unsupported algorithm key %q; supported keys are [RSA ECDSA ML-DSA]", field, name))
+			continue
+		}
+
+		switch {
+		case !signatureAlgorithm:
+			if entry.HashAlg != "" {
+				err = errors.Join(err, fmt.Errorf("%s.%s must not set HashAlg", field, name))
+			}
+		case algorithm == c10y.MLDSA:
+			if entry.HashAlg != "" {
+				err = errors.Join(err, fmt.Errorf("%s.%s must not set HashAlg", field, name))
+			}
+		default:
+			hash := c10y.NewAlgorithm(entry.HashAlg)
+			if !hash.IsSupported(c10y.SignDataHashing) {
+				err = errors.Join(err, fmt.Errorf("%s.%s requires a supported HashAlg, available algorithms: %v", field, name, c10y.SignDataHashingAlgorithmsSupported))
+			}
+		}
+
+		if rangeErr := validateKeySizeRange(algorithm, entry.MinKeySize, entry.MaxKeySize); rangeErr != nil {
+			err = errors.Join(err, fmt.Errorf("%s.%s: %w", field, name, rangeErr))
+		}
+	}
+
+	return err
+}
+
+func validateKeySizeRange(algorithm c10y.Algorithm, minKeySize, maxKeySize int) error {
+	if minKeySize <= 0 || maxKeySize <= 0 {
+		return errors.New("MinKeySize and MaxKeySize must be positive")
+	}
+	if minKeySize > maxKeySize {
+		return fmt.Errorf("MinKeySize %d exceeds MaxKeySize %d", minKeySize, maxKeySize)
+	}
+
+	var supportedSizes []int
+	switch algorithm {
+	case c10y.RSA:
+		if minKeySize < 2048 {
+			return fmt.Errorf("RSA MinKeySize %d is below the supported minimum of 2048 bits", minKeySize)
+		}
+		return nil
+	case c10y.ECDSA:
+		supportedSizes = []int{256, 384, 521}
+	case c10y.MLDSA:
+		supportedSizes = []int{44, 65, 87}
+	default:
+		return fmt.Errorf("unsupported algorithm %q", algorithm)
+	}
+
+	if !slices.Contains(supportedSizes, minKeySize) || !slices.Contains(supportedSizes, maxKeySize) {
+		return fmt.Errorf("MinKeySize and MaxKeySize must be supported %s sizes", strings.ToUpper(string(algorithm)))
+	}
+	for _, size := range supportedSizes {
+		if size >= minKeySize && size <= maxKeySize {
+			return nil
+		}
+	}
+
+	if minKeySize == maxKeySize && slices.Contains(supportedSizes, minKeySize) {
+		return nil
+	}
+
+	return fmt.Errorf("range %d to %d cannot match a supported %s key size", minKeySize, maxKeySize, algorithm)
 }
 
 func (dataHashing rawProfileAPIHashData) configuration() ProfileAPIHashData {
@@ -387,24 +439,14 @@ func (encryption rawProfileAPIEncryptData) validate() error {
 func (certGeneration rawProfileAPISignCertificate) validate() error {
 	var err error
 
-	// Check correctness of algorithms
-	signAlg, hashAlg := c10y.NewAlgorithm(certGeneration.SignAlg), c10y.NewAlgorithm(certGeneration.HashAlg)
-	postQuantum := slices.Contains(c10y.SignDataPostQuantumAlgorithmsSupported, signAlg)
-	switch SigningMode(strings.ToLower(certGeneration.SigningMode)) {
-	case "", SigningModeLegacy:
-		if postQuantum {
-			err = errors.Join(err, errors.New("ML-DSA certificate signing requires SigningMode: post-quantum"))
-		}
-	case SigningModePostQuantum:
-		if !postQuantum {
-			err = errors.Join(err, errors.New("post-quantum certificate signing requires an ML-DSA algorithm"))
-		}
-	default:
-		err = errors.Join(err, fmt.Errorf("unsupported certificate signing mode %q", certGeneration.SigningMode))
+	if certGeneration.LegacySigningMode != nil || certGeneration.LegacySignAlg != nil || certGeneration.LegacyHashAlg != nil || certGeneration.LegacyConstraints != nil {
+		err = errors.Join(err, errors.New("SignCertificate uses removed fields; configure SignatureAlgorithm and SubjectPublicKeyInfo instead"))
 	}
-	if _, errSignAlg := c10y.ComposeSignatureAlgorithm(signAlg, hashAlg); errSignAlg != nil {
-		err = errors.Join(err, errSignAlg)
-	}
+
+	err = errors.Join(err,
+		validateAlgorithmEntries("SignCertificate.SignatureAlgorithm", certGeneration.SignatureAlgorithm, true),
+		validateAlgorithmEntries("SignCertificate.SubjectPublicKeyInfo", certGeneration.SubjectPublicKeyInfo, false))
+
 	if certGeneration.SKIHashAlg != "" {
 		skiHashAlg := c10y.NewAlgorithm(certGeneration.SKIHashAlg)
 		if !skiHashAlg.IsSupported(c10y.SignCertificateSKIHashing) {
@@ -427,7 +469,6 @@ func (certGeneration rawProfileAPISignCertificate) validate() error {
 
 	return errors.Join(err,
 		certGeneration.Validity.validate(),
-		certGeneration.KeyConstraints.validate(),
 		certGeneration.BasicConstraints.validate())
 }
 
@@ -447,36 +488,6 @@ func (validity rawProfileAPISignCertificateValidity) validate() error {
 	}
 
 	return nil
-}
-
-func (keyConstraints rawProfileAPISignCertificateKeyConstraints) validate() error {
-	var err error
-
-	for _, limits := range keyConstraints.Subject {
-		if limits.MinKeySize < 0 {
-			err = errors.Join(err, errors.New("minKeySize in Subject is negative"))
-		}
-		if limits.MaxKeySize < 0 {
-			err = errors.Join(err, errors.New("maxKeySize in Subject is negative"))
-		}
-		if limits.MaxKeySize != 0 && limits.MinKeySize > limits.MaxKeySize {
-			err = errors.Join(err, errors.New("minKeySize in Subject exceeds maxKeySize"))
-		}
-	}
-
-	for _, limits := range keyConstraints.Issuer {
-		if limits.MinKeySize < 0 {
-			err = errors.Join(err, errors.New("minKeySize in Issuer is negative"))
-		}
-		if limits.MaxKeySize < 0 {
-			err = errors.Join(err, errors.New("maxKeySize in Issuer is negative"))
-		}
-		if limits.MaxKeySize != 0 && limits.MinKeySize > limits.MaxKeySize {
-			err = errors.Join(err, errors.New("minKeySize in Issuer exceeds maxKeySize"))
-		}
-	}
-
-	return err
 }
 
 func (basicConstraint rawProfileAPISignCertificateBasicConstraints) validate() error {

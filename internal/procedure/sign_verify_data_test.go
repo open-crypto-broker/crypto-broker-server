@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"strings"
 	"testing"
 
 	"github.com/open-crypto-broker/crypto-broker-server/internal/c10y"
@@ -29,8 +30,11 @@ func TestSignVerifyData_MLDSADERKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	p := profile.Profile{Name: "MLDSA"}
-	p.API.SignData.SignAlg = c10y.MLDSA65
+	p.API.SignData.SignatureAlgorithm = map[c10y.Algorithm]profile.AlgorithmEntry{
+		c10y.MLDSA: {MinKeySize: 65, MaxKeySize: 87},
+	}
 	format := protobuf.SignatureFormat_SIGNATURE_FORMAT_RAW
 	input := []byte("document contents")
 	signed, err := NewSignData(newTestLibraryNative()).executeMLDSA(&protobuf.SignDataRequest{
@@ -39,11 +43,79 @@ func TestSignVerifyData_MLDSADERKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign ML-DSA DER: %v", err)
 	}
+
 	verified, err := NewVerifyData(newTestLibraryNative()).executeMLDSA(&protobuf.VerifyDataRequest{
 		KeySource: signKeySource(publicDER), Input: input, Signature: signed.GetSignature(),
 	}, p, format)
 	if err != nil || !verified.GetValid() {
 		t.Fatalf("verify ML-DSA DER: valid=%t, err=%v", verified.GetValid(), err)
+	}
+}
+
+func TestSignVerifyData_MLDSASelectsAndEnforcesParameterSetRange(t *testing.T) {
+	p := profile.Profile{Name: "MLDSA-range"}
+	p.API.SignData.SignatureAlgorithm = map[c10y.Algorithm]profile.AlgorithmEntry{
+		c10y.MLDSA: {MinKeySize: 65, MaxKeySize: 87},
+	}
+	for _, algorithm := range []c10y.Algorithm{c10y.MLDSA44, c10y.MLDSA65, c10y.MLDSA87} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			key, err := mldsa.GenerateKey(c10y.MLDSAParameters(algorithm))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			privateDER, err := x509.MarshalPKCS8PrivateKey(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			publicDER, err := x509.MarshalPKIXPublicKey(key.PublicKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			request := &protobuf.SignDataRequest{
+				KeySource: signKeySource(privateDER),
+				Input:     []byte("parameter-set test"),
+			}
+			signed, err := NewSignData(newTestLibraryNative()).executeMLDSA(
+				request, p, protobuf.SignatureFormat_SIGNATURE_FORMAT_RAW,
+			)
+			if algorithm == c10y.MLDSA44 {
+				if err == nil {
+					t.Fatal("ML-DSA-44 signing passed ML-DSA-65..87 profile constraints")
+				}
+				_, err = NewVerifyData(newTestLibraryNative()).executeMLDSA(
+					&protobuf.VerifyDataRequest{
+						KeySource: signKeySource(publicDER),
+						Input:     request.GetInput(),
+					}, p, protobuf.SignatureFormat_SIGNATURE_FORMAT_RAW,
+				)
+				if err == nil {
+					t.Fatal("ML-DSA-44 verification key passed ML-DSA-65..87 profile constraints")
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("sign %s: %v", algorithm, err)
+			}
+
+			if got := signed.GetDescriptor_().GetAlgorithm(); got != strings.ToUpper(string(algorithm)) {
+				t.Fatalf("descriptor algorithm = %q, want %q", got, strings.ToUpper(string(algorithm)))
+			}
+
+			verified, err := NewVerifyData(newTestLibraryNative()).executeMLDSA(
+				&protobuf.VerifyDataRequest{
+					KeySource: signKeySource(publicDER),
+					Input:     request.GetInput(),
+					Signature: signed.GetSignature(),
+				}, p, protobuf.SignatureFormat_SIGNATURE_FORMAT_RAW,
+			)
+			if err != nil || !verified.GetValid() {
+				t.Fatalf("verify %s: valid=%t, err=%v", algorithm, verified.GetValid(), err)
+			}
+		})
 	}
 }
 
