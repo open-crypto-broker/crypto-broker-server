@@ -38,19 +38,24 @@ func TestMLDSAX509Support(t *testing.T) {
 				t.Fatal("expected certificate signing support")
 			}
 
-			bitSize := len(privateKey.PublicKey().Bytes()) * 8
-			for _, constraints := range []BitSizeConstraints{{}, {MinKeySize: bitSize, MaxKeySize: bitSize}, {MinKeySize: bitSize}, {MaxKeySize: bitSize}} {
-				byAlgorithm := map[Algorithm]BitSizeConstraints{algorithm: constraints}
-				if err = ValidatePublicKey(privateKey.PublicKey(), byAlgorithm); err != nil {
-					t.Fatal(err)
-				}
-
-				if err = ValidatePrivateKey(privateKey, byAlgorithm); err != nil {
-					t.Fatal(err)
-				}
+			_, _, parameterSet, err := KeyAlgorithmAndSize(privateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			byAlgorithm := map[Algorithm]BitSizeConstraints{MLDSA: {MinKeySize: 44, MaxKeySize: 87}}
+			if err = ValidatePublicKey(privateKey.PublicKey(), byAlgorithm); err != nil {
+				t.Fatal(err)
+			}
+			if err = ValidatePrivateKey(privateKey, byAlgorithm); err != nil {
+				t.Fatal(err)
+			}
+			if err = ValidatePublicKey(privateKey.PublicKey(), map[Algorithm]BitSizeConstraints{MLDSA: {}}); err != nil {
+				t.Fatalf("zero bounds should be unbounded: %v", err)
 			}
 			for _, constraints := range []map[Algorithm]BitSizeConstraints{
-				{}, {RSA: {}}, {algorithm: {MinKeySize: bitSize + 1}}, {algorithm: {MaxKeySize: bitSize - 1}},
+				{}, {RSA: {MinKeySize: 44, MaxKeySize: 87}},
+				{MLDSA: {MinKeySize: parameterSet + 1, MaxKeySize: 87}},
+				{MLDSA: {MinKeySize: 44, MaxKeySize: parameterSet - 1}},
 			} {
 				if err = ValidatePublicKey(privateKey.PublicKey(), constraints); err == nil {
 					t.Fatal("expected public key constraint failure")
@@ -810,6 +815,46 @@ func TestValidatePrivateKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := ValidatePrivateKey(tt.args.privKey, tt.args.constraintsByAlg); (err != nil) != tt.wantErr {
 				t.Errorf("ValidatePrivateKey() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateKeyZeroBoundsAreUnboundedForAllAlgorithms(t *testing.T) {
+	rsaKey, err := ParsePrivateKeyFromPKCS8DER(rsaTestKeyDER(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keys := []struct {
+		algorithm Algorithm
+		private   any
+		public    any
+	}{
+		{algorithm: RSA, private: rsaKey, public: &rsaKey.(*rsa.PrivateKey).PublicKey},
+		{algorithm: ECDSA, private: ecdsaKey, public: &ecdsaKey.PublicKey},
+		{algorithm: MLDSA, private: mldsaKey, public: mldsaKey.PublicKey()},
+	}
+
+	for _, key := range keys {
+		t.Run(string(key.algorithm), func(t *testing.T) {
+			zeroBounds := map[Algorithm]BitSizeConstraints{key.algorithm: {}}
+			if err := ValidatePrivateKey(key.private, zeroBounds); err != nil {
+				t.Fatalf("zero private-key bounds should be unbounded: %v", err)
+			}
+
+			if err := ValidatePublicKey(key.public, zeroBounds); err != nil {
+				t.Fatalf("zero public-key bounds should be unbounded: %v", err)
 			}
 		})
 	}

@@ -23,6 +23,7 @@ const (
 	SHAKE_256   Algorithm = "shake-256"
 	ECDSA       Algorithm = "ecdsa"
 	RSA         Algorithm = "rsa"
+	MLDSA       Algorithm = "ml-dsa"
 	MLDSA44     Algorithm = "ml-dsa-44"
 	MLDSA65     Algorithm = "ml-dsa-65"
 	MLDSA87     Algorithm = "ml-dsa-87"

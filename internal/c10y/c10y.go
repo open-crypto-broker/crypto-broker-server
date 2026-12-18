@@ -314,118 +314,73 @@ type BitSizeConstraints struct {
 	MaxKeySize int
 }
 
-// ValidatePublicKey takes public key and validates it against given constraints map
-func ValidatePublicKey(pubKey any, constraintsByAlg map[Algorithm]BitSizeConstraints) error {
-	switch pkey := pubKey.(type) {
+// KeyAlgorithmAndSize returns the profile algorithm family, concrete algorithm,
+// and key size for an RSA, ECDSA, or ML-DSA key.
+func KeyAlgorithmAndSize(key any) (Algorithm, Algorithm, int, error) {
+	switch pkey := key.(type) {
+	case *mldsa.PrivateKey:
+		return KeyAlgorithmAndSize(pkey.PublicKey())
 	case *mldsa.PublicKey:
-		var algorithm Algorithm
 		switch pkey.Parameters() {
 		case mldsa.MLDSA44():
-			algorithm = MLDSA44
+			return MLDSA, MLDSA44, 44, nil
 		case mldsa.MLDSA65():
-			algorithm = MLDSA65
+			return MLDSA, MLDSA65, 65, nil
 		case mldsa.MLDSA87():
-			algorithm = MLDSA87
+			return MLDSA, MLDSA87, 87, nil
+		default:
+			return "", "", 0, fmt.Errorf("unsupported ML-DSA parameter set")
 		}
-
-		constraints, ok := constraintsByAlg[algorithm]
-		if !ok {
-			return fmt.Errorf("%w for '%s' algorithm", ErrMissingKeyConstraints, algorithm)
-		}
-
-		bitSize := len(pkey.Bytes()) * 8
-		if constraints.MinKeySize != 0 && bitSize < constraints.MinKeySize {
-			return fmt.Errorf("expected public key to be at least %d size, got: %d", constraints.MinKeySize, bitSize)
-		}
-
-		if constraints.MaxKeySize != 0 && bitSize > constraints.MaxKeySize {
-			return fmt.Errorf("expected public key to be at most %d size, got: %d", constraints.MaxKeySize, bitSize)
-		}
-
-		return nil
+	case *ecdsa.PrivateKey:
+		return ECDSA, ECDSA, pkey.Params().BitSize, nil
 	case *ecdsa.PublicKey:
-		constraints, ok := constraintsByAlg[ECDSA]
-		if !ok {
-			return fmt.Errorf("%w for '%s' algorithm", ErrMissingKeyConstraints, ECDSA)
-		}
-
-		params := pkey.Params()
-		if params.BitSize < constraints.MinKeySize {
-			return fmt.Errorf("expected public key to be at least %d size, got: %d",
-				constraints.MinKeySize, params.BitSize)
-		}
-
-		if params.BitSize > constraints.MaxKeySize {
-			return fmt.Errorf("expected public key to be at most %d size, got: %d",
-				constraints.MaxKeySize, params.BitSize)
-		}
-		return nil
-
+		return ECDSA, ECDSA, pkey.Params().BitSize, nil
+	case *rsa.PrivateKey:
+		return RSA, RSA, pkey.N.BitLen(), nil
 	case *rsa.PublicKey:
-		constraints, ok := constraintsByAlg[RSA]
-		if !ok {
-			return fmt.Errorf("%w for '%s' algorithm", ErrMissingKeyConstraints, RSA)
-		}
-
-		bitSize := pkey.N.BitLen()
-		if bitSize < constraints.MinKeySize {
-			return fmt.Errorf("expected public key to be at least %d size, got: %d",
-				constraints.MinKeySize, bitSize)
-		}
-
-		if bitSize > constraints.MaxKeySize {
-			return fmt.Errorf("expected public key to be at most %d size, got: %d",
-				constraints.MaxKeySize, bitSize)
-		}
-		return nil
-
+		return RSA, RSA, pkey.N.BitLen(), nil
 	default:
-		return fmt.Errorf("unsupported signature algorithm (public key) of type %T", pubKey)
+		return "", "", 0, fmt.Errorf("unsupported key type %T", key)
 	}
+}
+
+// ValidatePublicKey takes public key and validates it against given constraints map
+func ValidatePublicKey(pubKey any, constraintsByAlg map[Algorithm]BitSizeConstraints) error {
+	algorithm, _, keySize, err := KeyAlgorithmAndSize(pubKey)
+	if err != nil {
+		return fmt.Errorf("unsupported signature algorithm (public key) of type %T: %w", pubKey, err)
+	}
+
+	constraints, ok := constraintsByAlg[algorithm]
+	if !ok {
+		return fmt.Errorf("%w for '%s' algorithm", ErrMissingKeyConstraints, algorithm)
+	}
+
+	return validateKeySize("public", keySize, constraints)
 }
 
 // ValidatePrivateKey takes private key and validates it against given constraints map
 func ValidatePrivateKey(privKey any, constraintsByAlg map[Algorithm]BitSizeConstraints) error {
-	switch pkey := privKey.(type) {
-	case *mldsa.PrivateKey:
-		return ValidatePublicKey(pkey.PublicKey(), constraintsByAlg)
-	case *ecdsa.PrivateKey:
-		constraints, ok := constraintsByAlg[ECDSA]
-		if !ok {
-			return fmt.Errorf("%w for '%s' algorithm", ErrMissingKeyConstraints, ECDSA)
-		}
-
-		params := pkey.Params()
-		if params.BitSize < constraints.MinKeySize {
-			return fmt.Errorf("expected private key to be at least %d size, got: %d",
-				constraints.MinKeySize, params.BitSize)
-		}
-
-		if params.BitSize > constraints.MaxKeySize {
-			return fmt.Errorf("expected private key to be at most %d size, got: %d",
-				constraints.MaxKeySize, params.BitSize)
-		}
-		return nil
-
-	case *rsa.PrivateKey:
-		constraints, ok := constraintsByAlg[RSA]
-		if !ok {
-			return fmt.Errorf("%w for '%s' algorithm", ErrMissingKeyConstraints, RSA)
-		}
-
-		bitSize := pkey.N.BitLen()
-		if bitSize < constraints.MinKeySize {
-			return fmt.Errorf("expected private key to be at least %d size, got: %d",
-				constraints.MinKeySize, bitSize)
-		}
-
-		if bitSize > constraints.MaxKeySize {
-			return fmt.Errorf("expected private key to be at most %d size, got: %d",
-				constraints.MaxKeySize, bitSize)
-		}
-		return nil
-
-	default:
-		return fmt.Errorf("unsupported private key algorithm of type %T", privKey)
+	algorithm, _, keySize, err := KeyAlgorithmAndSize(privKey)
+	if err != nil {
+		return fmt.Errorf("unsupported private key algorithm of type %T: %w", privKey, err)
 	}
+
+	constraints, ok := constraintsByAlg[algorithm]
+	if !ok {
+		return fmt.Errorf("%w for '%s' algorithm", ErrMissingKeyConstraints, algorithm)
+	}
+
+	return validateKeySize("private", keySize, constraints)
+}
+
+func validateKeySize(keyType string, keySize int, constraints BitSizeConstraints) error {
+	if constraints.MinKeySize != 0 && keySize < constraints.MinKeySize {
+		return fmt.Errorf("expected %s key to be at least %d size, got: %d", keyType, constraints.MinKeySize, keySize)
+	}
+	if constraints.MaxKeySize != 0 && keySize > constraints.MaxKeySize {
+		return fmt.Errorf("expected %s key to be at most %d size, got: %d", keyType, constraints.MaxKeySize, keySize)
+	}
+
+	return nil
 }

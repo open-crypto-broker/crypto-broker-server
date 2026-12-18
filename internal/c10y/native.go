@@ -61,13 +61,13 @@ type VerifyDataInput struct {
 	HashAlg   Algorithm
 }
 
-// MLDSASignDataInput contains the ML-DSA parameters selected by a post-quantum profile.
+// MLDSASignDataInput contains the ML-DSA key selected by the request.
 type MLDSASignDataInput struct {
 	PrivateKey *mldsa.PrivateKey
 	Data       []byte
 }
 
-// MLDSAVerifyDataInput contains the ML-DSA parameters selected by a post-quantum profile.
+// MLDSAVerifyDataInput contains the ML-DSA key selected by the request.
 type MLDSAVerifyDataInput struct {
 	PublicKey *mldsa.PublicKey
 	Data      []byte

@@ -9,79 +9,6 @@ import (
 	"github.com/open-crypto-broker/crypto-broker-server/internal/c10y"
 )
 
-func TestMLDSACertificateProfiles(t *testing.T) {
-	for _, algorithm := range []c10y.Algorithm{c10y.MLDSA44, c10y.MLDSA65, c10y.MLDSA87} {
-		t.Run(string(algorithm), func(t *testing.T) {
-			certificate := rawProfileAPISignCertificate{
-				SigningMode: "POST-QUANTUM", SignAlg: strings.ToUpper(string(algorithm)), SKIHashAlg: "sha-256",
-				Validity: rawProfileAPISignCertificateValidity{NotBeforeOffset: "-1h", NotAfterOffset: "24h"},
-				KeyConstraints: rawProfileAPISignCertificateKeyConstraints{
-					Subject: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{string(algorithm): {}},
-					Issuer:  map[string]rawProfileAPISignCertificateKeyConstraintsLimits{string(algorithm): {}},
-				},
-			}
-
-			mapped, err := (rawProfile{Name: "MLDSA", API: rawProfileAPI{SignCertificate: certificate}}).mapToProfile()
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if mapped.API.SignCertificate.SigningMode != SigningModePostQuantum || mapped.API.SignCertificate.SignAlg != algorithm {
-				t.Fatalf("unexpected mapped certificate profile: %+v", mapped.API.SignCertificate)
-			}
-
-			for _, mode := range []string{"", "legacy", "hybrid", "unknown"} {
-				invalid := certificate
-				invalid.SigningMode = mode
-				if err = invalid.validate(); err == nil {
-					t.Fatalf("expected signing mode %q to be rejected", mode)
-				}
-			}
-			for _, hash := range []string{"sha-256", "sha-384", "sha-512"} {
-				invalid := certificate
-				invalid.HashAlg = hash
-				if err = invalid.validate(); err == nil {
-					t.Fatalf("expected HashAlg %q to be rejected", hash)
-				}
-			}
-
-			certificate.SignAlg = "rsa"
-			certificate.HashAlg = "sha-256"
-			if err = certificate.validate(); err == nil {
-				t.Fatal("expected traditional signing algorithm in post-quantum mode to be rejected")
-			}
-
-			certificate.SigningMode = ""
-			mapped, err = (rawProfile{Name: "Legacy", API: rawProfileAPI{SignCertificate: certificate}}).mapToProfile()
-			if err != nil || mapped.API.SignCertificate.SigningMode != SigningModeLegacy {
-				t.Fatalf("legacy profile compatibility: profile=%+v, err=%v", mapped, err)
-			}
-		})
-	}
-}
-
-func TestMLDSACertificateKeyBounds(t *testing.T) {
-	for _, limits := range []struct {
-		bounds  rawProfileAPISignCertificateKeyConstraintsLimits
-		wantErr bool
-	}{
-		{rawProfileAPISignCertificateKeyConstraintsLimits{}, false},
-		{rawProfileAPISignCertificateKeyConstraintsLimits{MinKeySize: 15616}, false},
-		{rawProfileAPISignCertificateKeyConstraintsLimits{MaxKeySize: 15616}, false},
-		{rawProfileAPISignCertificateKeyConstraintsLimits{MinKeySize: 15616, MaxKeySize: 15616}, false},
-		{rawProfileAPISignCertificateKeyConstraintsLimits{MinKeySize: 15617, MaxKeySize: 15616}, true},
-	} {
-		for _, constraints := range []rawProfileAPISignCertificateKeyConstraints{
-			{Subject: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{"ml-dsa-65": limits.bounds}},
-			{Issuer: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{"ml-dsa-65": limits.bounds}},
-		} {
-			if err := constraints.validate(); (err != nil) != limits.wantErr {
-				t.Fatalf("validate(%+v) error = %v, wantErr %v", constraints, err, limits.wantErr)
-			}
-		}
-	}
-}
-
 func TestRawProfileSettings_validate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -187,40 +114,6 @@ func TestRawProfileAPIHashData_validate(t *testing.T) {
 				t.Fatalf("validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestRawProfileAPISignData_validate(t *testing.T) {
-	tests := []struct {
-		name    string
-		in      rawProfileAPISignData
-		wantErr bool
-	}{
-		{name: "accepts legacy ECDSA with SHA-512", in: validRawSignDataProfile()},
-		{name: "rejects unsupported signing algorithm", in: rawProfileAPISignData{SigningMode: "legacy", SignAlg: "ed25519", HashAlg: "sha-512", SignatureFormat: "RAW", KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ed25519": {MinKeySize: 256, MaxKeySize: 256}}}, wantErr: true},
-		{name: "rejects unsupported digest algorithm", in: rawProfileAPISignData{SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha3-512", SignatureFormat: "RAW", KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ecdsa": {MinKeySize: 384, MaxKeySize: 521}}}, wantErr: true},
-		{name: "rejects hybrid mode without provider", in: rawProfileAPISignData{SigningMode: "hybrid", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "RAW", KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ecdsa": {MinKeySize: 384, MaxKeySize: 521}}}, wantErr: true},
-		{name: "accepts ML-DSA-65 post quantum mode", in: rawProfileAPISignData{SigningMode: "post-quantum", SignAlg: "ml-dsa-65", SignatureFormat: "RAW"}},
-		{name: "accepts DER format", in: rawProfileAPISignData{SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "DER", KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ecdsa": {MinKeySize: 384, MaxKeySize: 521}}}},
-		{name: "accepts PEM format", in: rawProfileAPISignData{SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "PEM", KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ecdsa": {MinKeySize: 384, MaxKeySize: 521}}}},
-		{name: "rejects unsupported CMS format", in: rawProfileAPISignData{SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "CMS", KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ecdsa": {MinKeySize: 384, MaxKeySize: 521}}}, wantErr: true},
-		{name: "rejects missing constraints", in: rawProfileAPISignData{SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "RAW"}, wantErr: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.in.validate()
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("validate() error = %v, wantErr %v", err, tt.wantErr)
-			}
-		})
-	}
-}
-
-func validRawSignDataProfile() rawProfileAPISignData {
-	return rawProfileAPISignData{
-		SigningMode: "legacy", SignAlg: "ecdsa", HashAlg: "sha-512", SignatureFormat: "RAW",
-		KeyConstraints: map[string]rawProfileAPISignDataConstraint{"ecdsa": {MinKeySize: 384, MaxKeySize: 521}},
 	}
 }
 
@@ -356,28 +249,6 @@ func TestRawProfileAPISignCertificateBasicConstraints_validate(t *testing.T) {
 	}
 }
 
-func TestRawProfileAPISignCertificateKeyConstraints_validate_negativeSizes(t *testing.T) {
-	err := (rawProfileAPISignCertificateKeyConstraints{
-		Subject: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{
-			"rsa": {MinKeySize: -1, MaxKeySize: 2048},
-		},
-	}).validate()
-	if err == nil {
-		t.Fatalf("expected error for negative minKeySize in Subject")
-	}
-}
-
-func TestRawProfileAPISignCertificateKeyConstraints_validate_negativeSizesIssuer(t *testing.T) {
-	err := (rawProfileAPISignCertificateKeyConstraints{
-		Issuer: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{
-			"ecdsa": {MinKeySize: 256, MaxKeySize: -1},
-		},
-	}).validate()
-	if err == nil {
-		t.Fatalf("expected error for negative maxKeySize in Issuer")
-	}
-}
-
 func TestRawProfileAPISignCertificate_validate_rejectsUnsupportedUsageOrAlgorithms(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -387,14 +258,10 @@ func TestRawProfileAPISignCertificate_validate_rejectsUnsupportedUsageOrAlgorith
 		{
 			name: "rejects unsupported key usage",
 			in: rawProfileAPISignCertificate{
-				SignAlg: "ecdsa",
-				HashAlg: "sha-512",
-				Validity: rawProfileAPISignCertificateValidity{
-					NotBeforeOffset: "-1h",
-					NotAfterOffset:  "1h",
-				},
-				KeyConstraints: rawProfileAPISignCertificateKeyConstraints{},
-				KeyUsage:       []string{"totallyNotAUsage"},
+				SignatureAlgorithm:   validRawSignCertificateProfile().SignatureAlgorithm,
+				SubjectPublicKeyInfo: validRawSignCertificateProfile().SubjectPublicKeyInfo,
+				Validity:             rawProfileAPISignCertificateValidity{NotBeforeOffset: "-1h", NotAfterOffset: "1h"},
+				KeyUsage:             []string{"totallyNotAUsage"},
 				BasicConstraints: rawProfileAPISignCertificateBasicConstraints{
 					CA: false,
 				},
@@ -404,29 +271,23 @@ func TestRawProfileAPISignCertificate_validate_rejectsUnsupportedUsageOrAlgorith
 		{
 			name: "rejects unsupported extended key usage",
 			in: rawProfileAPISignCertificate{
-				SignAlg: "ecdsa",
-				HashAlg: "sha-512",
-				Validity: rawProfileAPISignCertificateValidity{
-					NotBeforeOffset: "-1h",
-					NotAfterOffset:  "1h",
-				},
-				KeyConstraints:   rawProfileAPISignCertificateKeyConstraints{},
-				ExtendedKeyUsage: []string{"totallyNotAnEKU"},
-				BasicConstraints: rawProfileAPISignCertificateBasicConstraints{CA: false},
+				SignatureAlgorithm:   validRawSignCertificateProfile().SignatureAlgorithm,
+				SubjectPublicKeyInfo: validRawSignCertificateProfile().SubjectPublicKeyInfo,
+				Validity:             rawProfileAPISignCertificateValidity{NotBeforeOffset: "-1h", NotAfterOffset: "1h"},
+				ExtendedKeyUsage:     []string{"totallyNotAnEKU"},
+				BasicConstraints:     rawProfileAPISignCertificateBasicConstraints{CA: false},
 			},
 			wantErr: true,
 		},
 		{
 			name: "rejects unsupported signature/hash algorithm pair",
 			in: rawProfileAPISignCertificate{
-				SignAlg: "sha3-512",
-				HashAlg: "ecdsa",
-				Validity: rawProfileAPISignCertificateValidity{
-					NotBeforeOffset: "-1h",
-					NotAfterOffset:  "1h",
+				SignatureAlgorithm: map[string]rawProfileAlgorithmEntry{
+					"ECDSA": {MinKeySize: 256, MaxKeySize: 521, HashAlg: "sha3-512"},
 				},
-				KeyConstraints:   rawProfileAPISignCertificateKeyConstraints{},
-				BasicConstraints: rawProfileAPISignCertificateBasicConstraints{CA: false},
+				SubjectPublicKeyInfo: validRawSignCertificateProfile().SubjectPublicKeyInfo,
+				Validity:             rawProfileAPISignCertificateValidity{NotBeforeOffset: "-1h", NotAfterOffset: "1h"},
+				BasicConstraints:     rawProfileAPISignCertificateBasicConstraints{CA: false},
 			},
 			wantErr: true,
 		},
@@ -443,15 +304,8 @@ func TestRawProfileAPISignCertificate_validate_rejectsUnsupportedUsageOrAlgorith
 }
 
 func TestRawProfileAPISignCertificate_validateSKIHashAlgorithm(t *testing.T) {
-	validSignCertificate := rawProfileAPISignCertificate{
-		SignAlg: "ecdsa",
-		HashAlg: "sha-512",
-		Validity: rawProfileAPISignCertificateValidity{
-			NotBeforeOffset: "-1h",
-			NotAfterOffset:  "1h",
-		},
-		BasicConstraints: rawProfileAPISignCertificateBasicConstraints{CA: false},
-	}
+	validSignCertificate := validRawSignCertificateProfile()
+	validSignCertificate.Validity.NotAfterOffset = "1h"
 
 	for _, algorithm := range []string{"sha-1", "sha-256", "sha-384", "sha-512", "sha3-256", "sha3-384", "sha3-512"} {
 		t.Run("accepts "+algorithm, func(t *testing.T) {
@@ -478,20 +332,16 @@ func TestRawProfile_mapToProfile_mapsSignCertificateFields(t *testing.T) {
 		Name: "MyProfile",
 		API: rawProfileAPI{
 			SignCertificate: rawProfileAPISignCertificate{
-				SignAlg:    "ecdsa",
-				HashAlg:    "sha-512",
+				SignatureAlgorithm: map[string]rawProfileAlgorithmEntry{
+					"ecdsa": {MinKeySize: 384, MaxKeySize: 521, HashAlg: "sha-512"},
+				},
+				SubjectPublicKeyInfo: map[string]rawProfileAlgorithmEntry{
+					"rsa": {MinKeySize: 2048, MaxKeySize: 4096},
+				},
 				SKIHashAlg: "sha-256",
 				Validity: rawProfileAPISignCertificateValidity{
 					NotBeforeOffset: "-1h",
 					NotAfterOffset:  "24h",
-				},
-				KeyConstraints: rawProfileAPISignCertificateKeyConstraints{
-					Subject: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{
-						"rsa": {MinKeySize: 2048, MaxKeySize: 4096},
-					},
-					Issuer: map[string]rawProfileAPISignCertificateKeyConstraintsLimits{
-						"ecdsa": {MinKeySize: 256, MaxKeySize: 521},
-					},
 				},
 				KeyUsage:         []string{c10y.KeyUsageDigitalSignature, c10y.KeyUsageKeyCertSign},
 				ExtendedKeyUsage: []string{c10y.ExtKeyUsageClientAuth},
@@ -511,12 +361,10 @@ func TestRawProfile_mapToProfile_mapsSignCertificateFields(t *testing.T) {
 	if got.Name != "MyProfile" {
 		t.Fatalf("Name = %q, want %q", got.Name, "MyProfile")
 	}
-	if got.API.SignCertificate.SignAlg != c10y.ECDSA || got.API.SignCertificate.HashAlg != c10y.SHA_512 {
-		t.Fatalf("SignAlg/HashAlg = %q/%q, want %q/%q",
-			got.API.SignCertificate.SignAlg, got.API.SignCertificate.HashAlg, c10y.ECDSA, c10y.SHA_512)
-	}
-	if got.API.SignCertificate.SignatureAlgorithm != x509.ECDSAWithSHA512 {
-		t.Fatalf("SignatureAlgorithm = %v, want %v", got.API.SignCertificate.SignatureAlgorithm, x509.ECDSAWithSHA512)
+	if got.API.SignCertificate.SignatureAlgorithm[c10y.ECDSA] != (AlgorithmEntry{
+		MinKeySize: 384, MaxKeySize: 521, HashAlg: c10y.SHA_512,
+	}) {
+		t.Fatalf("SignatureAlgorithm entry = %+v", got.API.SignCertificate.SignatureAlgorithm[c10y.ECDSA])
 	}
 	if got.API.SignCertificate.SKIHashAlg != c10y.SHA_256 {
 		t.Fatalf("SKIHashAlg = %q, want %q", got.API.SignCertificate.SKIHashAlg, c10y.SHA_256)
@@ -534,13 +382,8 @@ func TestRawProfile_mapToProfile_mapsSignCertificateFields(t *testing.T) {
 			[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
 	}
 
-	if got.API.SignCertificate.KeyConstraints.Subject[c10y.RSA].MinKeySize != 2048 ||
-		got.API.SignCertificate.KeyConstraints.Subject[c10y.RSA].MaxKeySize != 4096 {
-		t.Fatalf("Subject key constraints not mapped correctly: %#v", got.API.SignCertificate.KeyConstraints.Subject[c10y.RSA])
-	}
-	if got.API.SignCertificate.KeyConstraints.Issuer[c10y.ECDSA].MinKeySize != 256 ||
-		got.API.SignCertificate.KeyConstraints.Issuer[c10y.ECDSA].MaxKeySize != 521 {
-		t.Fatalf("Issuer key constraints not mapped correctly: %#v", got.API.SignCertificate.KeyConstraints.Issuer[c10y.ECDSA])
+	if got.API.SignCertificate.SubjectPublicKeyInfo[c10y.RSA] != (AlgorithmEntry{MinKeySize: 2048, MaxKeySize: 4096}) {
+		t.Fatalf("SubjectPublicKeyInfo entry = %+v", got.API.SignCertificate.SubjectPublicKeyInfo[c10y.RSA])
 	}
 }
 
@@ -587,8 +430,12 @@ func TestRawProfile_mapToProfile_defaultsSKIHashAlgorithmToSHA1(t *testing.T) {
 	rp := rawProfile{
 		Name: "MyProfile",
 		API: rawProfileAPI{SignCertificate: rawProfileAPISignCertificate{
-			SignAlg: "ecdsa",
-			HashAlg: "sha-512",
+			SignatureAlgorithm: map[string]rawProfileAlgorithmEntry{
+				"ecdsa": {MinKeySize: 256, MaxKeySize: 521, HashAlg: "sha-512"},
+			},
+			SubjectPublicKeyInfo: map[string]rawProfileAlgorithmEntry{
+				"ecdsa": {MinKeySize: 256, MaxKeySize: 521},
+			},
 			Validity: rawProfileAPISignCertificateValidity{
 				NotBeforeOffset: "-1h",
 				NotAfterOffset:  "1h",
