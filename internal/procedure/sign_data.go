@@ -1,14 +1,16 @@
 package procedure
 
 import (
+	"crypto/mldsa"
 	"fmt"
+	"strings"
 
 	"github.com/open-crypto-broker/crypto-broker-server/internal/c10y"
 	protobuf "github.com/open-crypto-broker/crypto-broker-server/internal/gen/cryptobroker/v1"
 	"github.com/open-crypto-broker/crypto-broker-server/internal/profile"
 )
 
-// SignData signs arbitrary input using the legacy algorithm selected by the profile.
+// SignData signs arbitrary input using an algorithm permitted by the profile.
 type SignData struct {
 	cryptographicEngineNative *c10y.LibraryNative
 }
@@ -27,23 +29,29 @@ func (procedure *SignData) Execute(req *protobuf.SignDataRequest) (*protobuf.Sig
 		return nil, err
 	}
 
-	if reqProfile.API.SignData.SigningMode == profile.SigningModePostQuantum {
-		return procedure.executeMLDSA(req, reqProfile, format)
-	}
-
-	privateKey, err := signingPrivateKey(req.GetKeySource(), reqProfile)
+	privateKey, algorithm, concreteAlgorithm, entry, err := signingPrivateKey(req.GetKeySource(), reqProfile)
 	if err != nil {
 		return nil, err
 	}
-	engine, err := signingEngine(procedure.cryptographicEngineNative, reqProfile)
+
+	if algorithm == c10y.MLDSA {
+		mldsaPrivateKey, ok := privateKey.(*mldsa.PrivateKey)
+		if !ok {
+			return nil, ArgumentError("SignData ML-DSA profile received an incompatible private key")
+		}
+
+		return procedure.executeMLDSAWithKey(req, reqProfile, format, mldsaPrivateKey, concreteAlgorithm)
+	}
+
+	engine, err := signingEngine(procedure.cryptographicEngineNative, algorithm, entry.HashAlg)
 	if err != nil {
 		return nil, err
 	}
 	signature, err := engine.SignData(c10y.SignDataInput{
 		PrivateKey: privateKey,
 		Data:       req.GetInput(),
-		SignAlg:    reqProfile.API.SignData.SignAlg,
-		HashAlg:    reqProfile.API.SignData.HashAlg,
+		SignAlg:    algorithm,
+		HashAlg:    entry.HashAlg,
 	})
 	if err != nil {
 		return nil, ArgumentError("could not sign data: %w", err)
@@ -59,22 +67,29 @@ func (procedure *SignData) Execute(req *protobuf.SignDataRequest) (*protobuf.Sig
 		Descriptor_: &protobuf.CryptoDescriptor{
 			Profile:   reqProfile.Name,
 			Operation: "SignData",
-			Algorithm: fmt.Sprintf("%s-with-%s", reqProfile.API.SignData.SignAlg.String(), reqProfile.API.SignData.HashAlg.String()),
+			Algorithm: fmt.Sprintf("%s-with-%s", algorithm.String(), entry.HashAlg.String()),
 		},
 	}, nil
 }
 
 func (procedure *SignData) executeMLDSA(req *protobuf.SignDataRequest, reqProfile profile.Profile, format protobuf.SignatureFormat) (*protobuf.SignDataResponse, error) {
-	privateKeyBytes, err := singleRawSigningKey(req.GetKeySource())
+	privateKey, algorithm, concreteAlgorithm, _, err := signingPrivateKey(req.GetKeySource(), reqProfile)
 	if err != nil {
 		return nil, err
 	}
-
-	privateKey, err := c10y.ParseMLDSAPrivateKey(privateKeyBytes, reqProfile.API.SignData.SignAlg)
-	if err != nil {
-		return nil, ArgumentError("could not parse ML-DSA private key: %w", err)
+	if algorithm != c10y.MLDSA {
+		return nil, ArgumentError("SignData profile does not select an ML-DSA key")
 	}
 
+	mldsaPrivateKey, ok := privateKey.(*mldsa.PrivateKey)
+	if !ok {
+		return nil, ArgumentError("SignData ML-DSA profile received an incompatible private key")
+	}
+
+	return procedure.executeMLDSAWithKey(req, reqProfile, format, mldsaPrivateKey, concreteAlgorithm)
+}
+
+func (procedure *SignData) executeMLDSAWithKey(req *protobuf.SignDataRequest, reqProfile profile.Profile, format protobuf.SignatureFormat, privateKey *mldsa.PrivateKey, algorithm c10y.Algorithm) (*protobuf.SignDataResponse, error) {
 	signature, err := procedure.cryptographicEngineNative.SignMLDSAData(c10y.MLDSASignDataInput{PrivateKey: privateKey, Data: req.GetInput()})
 	if err != nil {
 		return nil, ArgumentError("could not sign data: %w", err)
@@ -86,38 +101,48 @@ func (procedure *SignData) executeMLDSA(req *protobuf.SignDataRequest, reqProfil
 	}
 
 	return &protobuf.SignDataResponse{Signature: signature, Metadata: req.GetMetadata(), Descriptor_: &protobuf.CryptoDescriptor{
-		Profile: reqProfile.Name, Operation: "SignData", Algorithm: reqProfile.API.SignData.SignAlg.String(),
+		Profile: reqProfile.Name, Operation: "SignData", Algorithm: strings.ToUpper(algorithm.String()),
 	}}, nil
 }
 
-func signingEngine(engine *c10y.LibraryNative, p profile.Profile) (*c10y.LibraryNative, error) {
+func signingEngine(engine *c10y.LibraryNative, algorithm, hashAlgorithm c10y.Algorithm) (*c10y.LibraryNative, error) {
 	settings := profile.Settings()
 	if settings.CryptoLibrary != c10y.LibNative {
 		return nil, ArgumentError("unknown '%s' cryptographic engine, available values: %v", settings.CryptoLibrary, c10y.SupportedCryptographicLibraries)
 	}
-	if !p.API.SignData.SignAlg.IsSupported(c10y.SignDataSigning) || !p.API.SignData.HashAlg.IsSupported(c10y.SignDataHashing) {
+	if !algorithm.IsSupported(c10y.SignDataSigning) || !hashAlgorithm.IsSupported(c10y.SignDataHashing) {
 		return nil, ArgumentError("profile does not contain a supported SignData configuration")
 	}
 
 	return engine, nil
 }
 
-func signingPrivateKey(keySource *protobuf.SignKeySource, p profile.Profile) (any, error) {
+func signingPrivateKey(keySource *protobuf.SignKeySource, p profile.Profile) (any, c10y.Algorithm, c10y.Algorithm, profile.AlgorithmEntry, error) {
 	key, err := singleRawSigningKey(keySource)
 	if err != nil {
-		return nil, err
+		return nil, "", "", profile.AlgorithmEntry{}, err
 	}
 
 	privateKey, err := c10y.ParsePrivateKeyFromPKCS8DER(key)
 	if err != nil {
-		return nil, ArgumentError("could not parse private key: %w", err)
+		return nil, "", "", profile.AlgorithmEntry{}, ArgumentError("could not parse private key: %w", err)
 	}
 
-	if err := c10y.ValidatePrivateKey(privateKey, p.API.SignData.KeyConstraints); err != nil {
-		return nil, ArgumentError("private key does not satisfy SignData profile constraints: %w", err)
+	algorithm, concreteAlgorithm, _, err := c10y.KeyAlgorithmAndSize(privateKey)
+	if err != nil {
+		return nil, "", "", profile.AlgorithmEntry{}, ArgumentError("unsupported SignData private key: %w", err)
 	}
 
-	return privateKey, nil
+	entry, ok := p.API.SignData.SignatureAlgorithm[algorithm]
+	if !ok {
+		return nil, "", "", profile.AlgorithmEntry{}, ArgumentError("SignData profile does not allow private key algorithm %q", algorithm)
+	}
+
+	if err := c10y.ValidatePrivateKey(privateKey, keySizeConstraints(p.API.SignData.SignatureAlgorithm)); err != nil {
+		return nil, "", "", profile.AlgorithmEntry{}, ArgumentError("private key does not satisfy SignData profile constraints: %w", err)
+	}
+
+	return privateKey, algorithm, concreteAlgorithm, entry, nil
 }
 
 func singleRawSigningKey(keySource *protobuf.SignKeySource) ([]byte, error) {

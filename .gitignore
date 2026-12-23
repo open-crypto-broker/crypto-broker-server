@@ -42,3 +42,6 @@ config/*.yaml
 !config/*.example.yaml
 
 benchmark-results.json
+
+AGENTS.md
+.agents/

@@ -44,21 +44,9 @@ type ProfileAPIHashData struct {
 }
 
 type ProfileAPISignData struct {
-	SigningMode     SigningMode
-	SignAlg         c10y.Algorithm
-	HashAlg         c10y.Algorithm
-	SignatureFormat SignatureFormat
-	KeyConstraints  map[c10y.Algorithm]c10y.BitSizeConstraints
+	SignatureFormat    SignatureFormat
+	SignatureAlgorithm map[c10y.Algorithm]AlgorithmEntry
 }
-
-// SigningMode selects the profile-driven signature scheme family.
-type SigningMode string
-
-const (
-	SigningModeLegacy      SigningMode = "legacy"
-	SigningModeHybrid      SigningMode = "hybrid"
-	SigningModePostQuantum SigningMode = "post-quantum"
-)
 
 // SignatureFormat is the profile default used when a request omits signatureFormat.
 type SignatureFormat string
@@ -75,27 +63,26 @@ type ProfileAPIEncryptData struct {
 	KeySize    int
 }
 
+// AlgorithmEntry bounds a key family and configures its signature hash, when required.
+type AlgorithmEntry struct {
+	MinKeySize int
+	MaxKeySize int
+	HashAlg    c10y.Algorithm
+}
+
 type ProfileAPISignCertificate struct {
-	SigningMode        SigningMode
-	SignAlg            c10y.Algorithm
-	HashAlg            c10y.Algorithm
-	SKIHashAlg         c10y.Algorithm
-	SignatureAlgorithm x509.SignatureAlgorithm
-	Validity           ProfileAPISignCertificateValidity
-	KeyConstraints     ProfileAPISignCertificateKeyConstraints
-	KeyUsage           []x509.KeyUsage
-	ExtendedKeyUsage   []x509.ExtKeyUsage
-	BasicConstraints   ProfileAPISignCertificateBasicConstraints
+	SignatureAlgorithm   map[c10y.Algorithm]AlgorithmEntry
+	SubjectPublicKeyInfo map[c10y.Algorithm]AlgorithmEntry
+	SKIHashAlg           c10y.Algorithm
+	Validity             ProfileAPISignCertificateValidity
+	KeyUsage             []x509.KeyUsage
+	ExtendedKeyUsage     []x509.ExtKeyUsage
+	BasicConstraints     ProfileAPISignCertificateBasicConstraints
 }
 
 type ProfileAPISignCertificateValidity struct {
 	NotBeforeOffset time.Duration
 	NotAfterOffset  time.Duration
-}
-
-type ProfileAPISignCertificateKeyConstraints struct {
-	Subject map[c10y.Algorithm]c10y.BitSizeConstraints
-	Issuer  map[c10y.Algorithm]c10y.BitSizeConstraints
 }
 
 type ProfileAPISignCertificateBasicConstraints struct {
