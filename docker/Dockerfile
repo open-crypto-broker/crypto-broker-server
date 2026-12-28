@@ -1,7 +1,7 @@
 ## This Dockerfile builds the Crypto Broker Server
 
 ARG GO_VERSION=1.27
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # Runtime user/group id. Defaults to 1000 (the uid Platform Mesh assigns to the
 # sidecar and the owner of the shared Unix socket). Override at build time with
